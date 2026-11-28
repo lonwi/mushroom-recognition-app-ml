@@ -43,7 +43,7 @@ Kanoniczny plik to **`manifest_768.parquet`** (w przypiętej rewizji: **25 kolum
 | `original_sha256` | string (64 hex, małe litery) | tak | skrót pliku źródłowego; unikalny w manifeście |
 | `species_slug` | string | tak* | slug gatunku (wcześniej w kontrakcie jako `species`); porównywany z kolumną `class` w `configs/pokrycie-67.csv` |
 | `observation_id` | string | nie | identyfikator obserwacji, z prefiksem źródła; **może być pusty** (zob. niżej) |
-| `author_id` | string | tak | stabilny identyfikator autora, z prefiksem źródła |
+| `author_key` | string | tak | stabilny identyfikator autora, z prefiksem źródła (np. `wikimedia_commons:per marstad`). We wcześniejszych wersjach kontraktu i w nocie decyzyjnej nazywany `author_id`; w przypiętej rewizji kolumna nazywa się **`author_key`** i to ją czyta `prepare_data` |
 | `license` | string | tak | **surowa** etykieta z źródła (obecnie 28 wartości, np. `CC BY-NC`, `CC BY-NC 4.0`, `CC BY-SA 3.0 DE`, `CC0 1.0`, `Public domain`, `pd-self`) |
 | `license_url` | string | nie, ale wiarygodniejsza przy wersji | URL licencji; ML używa go przy normalizacji do SPDX, gdy surowy napis nie ma wersji |
 | `source` | string | tak | dostawca, np. `inaturalist`, `wikimedia_commons`, `mushroom_observer`, `svampeatlas`, `artsobservasjoner`, `arter_dk`, `observation_org`, `ala` |
@@ -71,7 +71,7 @@ W tej rewizji:
 - **180** slugów treningowych oraz **91** slugów występujących wyłącznie w ood-v1 (**271** unikalnych `species_slug` łącznie),
 - kanoniczny manifest: `manifest_768.parquet`, **25 kolumn**, **bez kolumny `usage`**.
 
-Konfiguracja ML (`hf_dataset_revision` w planowanym `configs/data.json`) przechowuje **ten pełny 40-znakowy SHA**. Nazwy gałęzi i `main` są **niedozwolone**. `prepare_data`:
+Konfiguracja ML (`hf_dataset_revision` w `configs/data.json`) przechowuje **ten pełny 40-znakowy SHA**. Nazwy gałęzi i `main` są **niedozwolone**. `prepare_data`:
 
 1. pobiera dokładnie tę rewizję na ext4 (nigdy `/mnt/c`),
 2. zapisuje w raportach rewizję i SHA-256 manifestu,
@@ -83,13 +83,15 @@ Nowa wersja danych = nowy commit na HF + nowy wpis w konfiguracji ML (zmiana wid
 
 Kolejność kroków (każdy zapisuje licznik do raportu):
 
-1. **Walidacja manifestu:** wymagane kolumny, typy, unikalność `original_sha256` i `path`, `width`/`height` w granicach, weryfikacja `sha256` wszystkich plików (strumieniowo) oraz próbkowo cech JPEG przepisu (q ≈ 85, baseline, 4:2:0, dłuższy bok ≤ 768). Ścieżki wyłącznie z kolumny `path`.
-2. **Polityka licencji:** surowe etykiety są normalizowane do SPDX (lub stałych projektowych). Przy ustalaniu **wersji** pierwszeństwo ma `license_url`. Dozwolone po normalizacji: `CC0`, `CC-BY`, `CC-BY-NC`, `CC-BY-SA` (wszystkie wersje) oraz `public-domain` i `pd-self`. Odrzucane: DF20/DF24, obrazy generowane, rysunki/ryciny, `ND`, brak licencji. Brak wersji w surowym napisie **nie** odrzuca wiersza, jeśli typ jest dozwolony — trafia do raportu jako `license_version_unknown`. Nie ma kolumny `tdm_optout`; brak zastrzeżenia traktuje się jako **nieznany** (nie jako „brak opt-out”). Odrzucone wiersze trafiają do raportu z powodem.
+1. **Walidacja manifestu:** wymagane kolumny, typy, unikalność `original_sha256` i `path`, `width`/`height` w granicach, `recipe == jpeg_q85_max768_v1`, format `sha256`/`original_sha256` (64 hex). Ścieżki wyłącznie z kolumny `path`. **`prepare_data` czyta tylko manifest i nie pobiera zdjęć**, więc weryfikacja `sha256` plików oraz próbkowa kontrola cech JPEG (q ≈ 85, baseline, 4:2:0) przechodzi do kroku, który pobiera obrazy (`pack_shards`); raport `prepare_data` zapisuje to jako `file_verification: skipped`. Powtórzenia `original_sha256`/`sha256` nie przerywają walidacji — usuwa je krok 4 i raportuje.
+2. **Polityka licencji:** surowe etykiety są normalizowane do SPDX (lub stałych projektowych `LicenseRef-*`) według wersjonowanej tabeli [`configs/license_map_v1.json`](configs/license_map_v1.json) (28 etykiet przypiętej rewizji). **Etykieta spoza tabeli albo konflikt etykiety z `license_url` (rodzina, wersja, jurysdykcja) = `FAILED`.** Przy ustalaniu **wersji** pierwszeństwo ma `license_url` (tylko adresy creativecommons.org; strony plików Commons przy `pd-self` są ignorowane). `CC0` bez wersji = `CC0-1.0`. Licencje portowane spoza listy SPDX dostają `LicenseRef-CC-…-<JUR>`; rodzina CC bez wersji i bez URL dostaje `LicenseRef-<rodzina>-unversioned`. Dozwolone po normalizacji: `CC0`, `CC-BY`, `CC-BY-NC`, `CC-BY-SA` (wszystkie wersje) oraz `public-domain` i `pd-self`. Odrzucane: DF20/DF24, obrazy generowane, rysunki/ryciny, `ND`, brak licencji. Brak wersji w surowym napisie **nie** odrzuca wiersza, jeśli typ jest dozwolony — trafia do raportu jako `license_version_unknown`. Nie ma kolumny `tdm_optout`; brak zastrzeżenia traktuje się jako **nieznany** (nie jako „brak opt-out”). Odrzucone wiersze trafiają do raportu z powodem.
 3. **Rozłączność z ood-v1:** wiersze treningowe, których `original_sha256` (a dodatkowo niepuste `observation_id`) występuje w `set == "ood-v1"`, są usuwane. Raport pokazuje liczbę usuniętych i **zero** wspólnych kluczy po filtrze.
 4. **Deduplikacja dokładna** po `original_sha256` i po `sha256` pliku 768 (zostaje wiersz o najmniejszym `path`). Near-duplicates: **brak pHash i innych danych podobieństwa** po stronie datasetu; ML ich nie szuka i może tylko odnotować w raporcie, że kontrola near-dup jest niedostępna.
-5. **Ograniczenie do klas docelowych (K=67).** Jedynym źródłem listy jest kolumna `class` w [`configs/pokrycie-67.csv`](configs/pokrycie-67.csv) (67 unikalnych slugów; ten sam plik, którego używa raport P0 i `scripts/validate_pokrycie-67.py`). Porównanie idzie po `species_slug`. **Nigdy nie filtruje się po kolumnie `set`.** Gatunki spoza tej listy to **rezerwa**: nie są klasami głowicy i na razie **nie są materiałem OOD**. Wykluczone wiersze rezerwy trafiają do raportu (np. `reserve_excluded.json/.md`) i nie idą do podziału ani do kalibracji OOD.
+5. **Ograniczenie do klas docelowych (K=67).** Jedynym źródłem listy jest kolumna `class` w [`configs/pokrycie-67.csv`](configs/pokrycie-67.csv) (67 unikalnych slugów; ten sam plik, którego używa raport P0; uwaga: `scripts/validate_pokrycie-67.py` nie istnieje w tym repozytorium). Porównanie idzie po `species_slug`. **Nigdy nie filtruje się po kolumnie `set`.** Gatunki spoza tej listy to **rezerwa**: nie są klasami głowicy i na razie **nie są materiałem OOD**. Wykluczone wiersze rezerwy trafiają do raportu (sekcja `reserve` w `split_report.json`) i nie idą do podziału ani do kalibracji OOD.
 6. **Podział train/val/test** zgodnie z decyzją R-01 (`docs/decisions/2026-11-28-split-and-training-decisions.md`). Puste `observation_id` grupuje się przez token zapasowy z sekcji 3, nie przez pusty string.
-7. **Raporty** w `data/splits/`: `split_report.json` i `split_report.md` (liczności, zdjęcia, unikalne obserwacje i autorzy na gatunek i split, kontrola wycieku, progi 55/40 łącznie po filtrach i osobno w `train`, lista odrzuceń, `license_version_unknown`), `splits.json` (przypisania), `labels.json` (kolejność klas). Raporty nigdy nie zawierają soli.
+7. **Raporty** w `data/splits/`: `split_report.json` i `split_report.md` (liczności, zdjęcia, unikalne obserwacje i autorzy na gatunek i split, kontrola wycieku, progi 55/40 łącznie po filtrach i osobno w `train`, lista odrzuceń, `license_version_unknown`), `split_manifest.parquet` (wiersze train/val/test z kolumną `split`, flagą `ui_allowed`, znormalizowaną licencją i `group_key`, oraz wiersze ood-v1 ze `split = "ood"`), `labels.json` (kolejność klas: alfabetycznie po `species_slug`). Raporty nigdy nie zawierają soli, tylko jej odcisk (`sha256(sól)[:12]`).
+
+Uruchomienie: `python -m grzybobranie_ml.prepare_data` (opcjonalnie `--fetch`, aby pobrać manifest i listę UI z przypiętej rewizji do `data/hf_raw/<rev>/`). Kod wyjścia 0 = `OK`, 2 = `FAILED` (raport zapisany, bez `split_manifest.parquet`).
 
 `prepare_data` kończy się kodem niezerowym i raportem `FAILED`, gdy którakolwiek kontrola jakości danych nie przechodzi. Nie ma cichych obejść.
 
@@ -100,10 +102,10 @@ Kolejność kroków (każdy zapisuje licznik do raportu):
 
 **Podzbiór UI** (to nie jest filtr treningowy — te zdjęcia mogą zostać w train/val/test, o ile należą do 67 klas):
 
-- wykluczone są wiersze z [`data/species-65-20261117/train_only_over_3.csv`](data/species-65-20261117/train_only_over_3.csv) (**95 wierszy**, złączenie po `path`; `usage=train_only`, powód `over_3_per_observation`). W manifeście nie ma kolumny `usage`, więc źródłem tej listy jest wyłącznie ten CSV.
+- wykluczone są wiersze z `data/species-65-20261117/train_only_over_3.csv` **z tej samej przypiętej rewizji HF** (**95 wierszy**, złączenie po `path`, wszystkie 95 pasują do manifestu; `usage=train_only`, powód `over_3_per_observation`). W manifeście nie ma kolumny `usage`, więc źródłem tej listy jest wyłącznie ten CSV.
 - dodatkowo, z mocy licencji, UI pokazuje tylko **CC0 / CC BY**; NC, SA, public-domain i pd-self są wyłącznie treningowe (sekcja 8).
 
-Plik `train_only_over_3.csv` jest obecnie poza gitem (reguła `*.csv` w `.gitignore`) i nie leży jeszcze w drzewie roboczym. Żeby kontrakt był wykonalny, plik trzeba dodać do repozytorium z wyjątkiem `!data/species-65-20261117/train_only_over_3.csv` — bez wymyślania wierszy.
+Plik nie jest kopiowany do gita: `prepare_data` czyta go z przypiętej rewizji HF (ścieżka w `configs/data.json` → `ui_exclusions`), a jego SHA-256 trafia do raportu.
 
 ## 6. `pack_shards` (ML, po `prepare_data`)
 
@@ -113,7 +115,7 @@ Wejście: `splits.json`, `labels.json`, lokalna kopia datasetu (pliki wskazywane
 - **Klucz próbki:** `__key__ = original_sha256` (64 znaki hex, bez kropek).
 - **Pliki próbki:**
   - `<key>.jpg` bajty JPEG,
-  - `<key>.json` UTF-8: `species_slug`, `observation_id` (oryginalna wartość, także pusta), `license` (surowa i znormalizowana), `sha256`, `original_sha256` (celowo **bez** `author_id` i **bez** tokenu zapasowego grupowania),
+  - `<key>.json` UTF-8: `species_slug`, `observation_id` (oryginalna wartość, także pusta), `license` (surowa i znormalizowana), `sha256`, `original_sha256` (celowo **bez** `author_key` i **bez** tokenu zapasowego grupowania),
   - `<key>.cls` indeks klasy jako ASCII (np. `17`). Indeks wynika z **kolejności etykiet głowicy modelu**, czyli z `labels.json` (domyślnie sortowanie alfabetyczne po slugu spośród klas w głowicy). Ta sama lista trafia do `model-manifest.json` jako `classes`.
 - **Osobne zbiory:** `train-%06d.tar`, `val-%06d.tar`, `test-%06d.tar`. Shard train ≈ **0,5 GB** (zamykany po przekroczeniu 512 MiB), shardy val i test mniejsze (cel ≈ 128 MiB).
 - **Deterministyczna kolejność:** klucze sortowane po `original_sha256`, następnie tasowane przez `random.Random(seed)` z jawnym `seed` zapisanym w `shards.json`. Wpisy w tarze mają stałe metadane (`mtime=0`, `uid=gid=0`, stała kolejność `.cls`, `.jpg`, `.json`), więc **te same dane + ten sam seed = te same bajty shardów**.

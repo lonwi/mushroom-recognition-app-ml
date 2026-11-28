@@ -108,7 +108,7 @@ pip install -e ".[dev]"
 python3 scripts/init_env.py
 ```
 
-> **Note on `split_salt`:** `scripts/init_env.py` checks `~/.config/grzybobranie/split_salt` (override later via `GRZYBOBRANIE_SPLIT_SALT_PATH` in `.env`; see `.env.example`). To reproduce an exact historical train/val/test split on a new machine, copy your existing `split_salt` file to that path before running `python -m grzybobranie_ml.prepare_data`. Otherwise, a new cryptographic salt is generated automatically. Never commit the salt or a filled `.env`.
+> **Note on `split_salt`:** `scripts/init_env.py` checks `~/.config/grzybobranie/split_salt` (override via the `GRZYBOBRANIE_SPLIT_SALT_PATH` environment variable; see `.env.example`). To reproduce an exact historical train/val/test split on a new machine, copy your existing `split_salt` file to that path before running `python -m grzybobranie_ml.prepare_data`. Otherwise, a new cryptographic salt is generated automatically. Never commit the salt or a filled `.env`.
 
 ### Step 3: Configure Hugging Face Access
 
@@ -120,12 +120,12 @@ hf auth whoami
 
 ## 4. Roadmap (P0–P9) & Planned CLI
 
-All Python entry points use the package layout `python -m grzybobranie_ml.<module>` from the repo virtualenv (`.venv`). These modules are **not implemented in v0.1.0**; the commands below are the target interface.
+All Python entry points use the package layout `python -m grzybobranie_ml.<module>` from the repo virtualenv (`.venv`). Apart from `prepare_data`, these modules are **not implemented in v0.1.0**; the commands below are the target interface.
 
 | Stage | Status | Purpose |
 |---|---|---|
 | **P0** Environment bootstrap & inventory | **Partial** | Working directories, split salt, and GPU/filesystem checks exist (`scripts/init_env.py`). A written inventory, package modules, configs, and schemas are still planned. |
-| **P1** Data audit & leak-free split | **Planned** | Ingest HF `manifest_768.parquet` + optional `data/local_drop/`, enforce the license filter, drop OOD IDs, HMAC-salted connected-component split (70/15/15). |
+| **P1** Data audit & leak-free split | **Partial** (`prepare_data` implemented) | Ingest HF `manifest_768.parquet` + optional `data/local_drop/`, enforce the license filter, drop OOD IDs, HMAC-salted connected-component split (70/15/15). |
 | **P2** Architecture candidates | **Planned** | Select 2–3 `timm` backbones with allowed licenses, for input sizes 224 and 256. |
 | **P3** Training & fine-tuning | **Planned** | Frozen head, then full fine-tuning; checkpoints under `artifacts/checkpoints/`. |
 | **P4** Temperature scaling & ECE | **Planned** | Fit $T$ and report ECE on `.tflite` logits. |
@@ -135,7 +135,7 @@ All Python entry points use the package layout `python -m grzybobranie_ml.<modul
 | **P8** Ship gates & model card | **Planned** | Fail-closed acceptance gates and `docs/model-card.md`. |
 | **P9** Manifest release | **Planned** | Validate and publish `model-manifest.json` to `HF_MODEL_REPO`. |
 
-Planned commands (do not run them yet; the modules are missing):
+Planned commands (only `prepare_data` runs today; the other modules are missing):
 
 ```bash
 python -m grzybobranie_ml.local_drop \
@@ -143,7 +143,7 @@ python -m grzybobranie_ml.local_drop \
   --metadata /path/to/metadata.csv \
   --push-to-hf          # optional: uploads a validated batch to HF_DATASET_REPO
 
-python -m grzybobranie_ml.prepare_data --coverage-csv configs/pokrycie-67.csv
+python -m grzybobranie_ml.prepare_data          # implemented; see DATA_CONTRACT.md §5
 python -m grzybobranie_ml.pack_shards
 
 python -m grzybobranie_ml.train \

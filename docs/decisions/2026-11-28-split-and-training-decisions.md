@@ -16,7 +16,7 @@ Z 28.11.2026 (Wojciech):
 4. **Grupa podziału** to spójna składowa po `author_id` **lub** `observation_id` (union-find).
 5. **Progi 55/40** liczy się na **całym zbiorze po filtrach**; liczność w `train` jest raportowana osobno i nie blokuje.
 6. **Destylacja do modelu mobilnego** zostanie rozstrzygnięta **po baseline**.
-7. **`data/png_cache/{224,256}` usunięte** z README i z tej dokumentacji. Preprocessing P1 działa na zdekodowanym JPEG-u; cache PNG nie jest potrzebny. (Katalogi `.gitkeep` i wpis w `scripts/init_env.py` mogą jeszcze istnieć w drzewie roboczym — do posprzątania przy implementacji `prepare_data`, nie w tym PR dokumentacyjnym.)
+7. **`data/png_cache/{224,256}` usunięte** z README i z tej dokumentacji. Preprocessing P1 działa na zdekodowanym JPEG-u; cache PNG nie jest potrzebny. (Katalogi `.gitkeep` i wpis w `scripts/init_env.py` usunięte razem z implementacją `prepare_data`; w ich miejsce `data/shards/`.)
 8. **Kopie robocze danych** (HF, `data/`, shardy) są trzymane przez czas rozwoju modelu i **usuwane wraz z zamknięciem projektu** (art. 26³ ust. 3).
 9. **Przypięta rewizja HF:** `lonwi/grzybobranie-zdjecia` @ `faf75dca9cb5f012023003159f9351da9258f1ec` (290 789 zdjęć, zgodność z `SHA256SUMS`; 180 slugów treningowych + 91 tylko w ood-v1 = 271 unikalnych `species_slug`; `manifest_768.parquet`, 25 kolumn, bez `usage`).
 10. **Głowica K=67 zostaje** (28.11, 14:15 Europe/Warsaw). Lista klas: kolumna `class` w `configs/pokrycie-67.csv` (67 unikalnych slugów; plik używany w raporcie P0). Gatunki spoza listy to rezerwa: nie są klasami i na razie nie są materiałem OOD. `prepare_data` filtruje wyłącznie tą listą, **nigdy kolumną `set`**. Wykluczona rezerwa idzie do raportu.
@@ -65,7 +65,7 @@ Grupa może zawierać kilka gatunków (autor fotografuje różne gatunki, rzadzi
 
 ### 2.5 Gatunek z mniej niż 15 obserwacjami
 
-**Głośna porażka, bez cichych obejść:** `prepare_data` kończy się kodem 2, zapisuje `split_report.json/.md` ze `status: FAILED` i **nie zapisuje** `splits.json`. Raport podaje dla każdego problematycznego gatunku: `O_s`, liczbę grup, liczbę zdjęć, `high_stakes`, próg z `pokrycie-67.csv` oraz powód (`obs<15`, `groups<3`, `no_candidate`). Decyzja o przeniesieniu gatunku do `uncoveredSpecies` (lub o dodaniu danych) należy do człowieka i jest zapisywana w konfiguracji klas, a nie w kodzie.
+**Głośna porażka, bez cichych obejść:** `prepare_data` kończy się kodem 2, zapisuje `split_report.json/.md` ze `status: FAILED` i **nie zapisuje** `split_manifest.parquet` ani `labels.json`. Raport podaje dla każdego problematycznego gatunku: `O_s`, liczbę grup, liczbę zdjęć, `high_stakes`, próg z `pokrycie-67.csv` oraz powód (`obs<15`, `groups<3`, `no_candidate`). Decyzja o przeniesieniu gatunku do `uncoveredSpecies` (lub o dodaniu danych) należy do człowieka i jest zapisywana w konfiguracji klas, a nie w kodzie.
 
 ### 2.6 Raporty i progi 55/40
 
@@ -111,10 +111,20 @@ Nadal obowiązujące (nie były przedmiotem tej rundy, bez zmiany): cele 70/15/1
 - **Kontrola opt-out TDM:** agent danych jej nie wykonuje i nie ma kolumny `tdm_optout`. Kontrakt traktuje ten stan jako nieznany. Czy dodać sprawdzanie zastrzeżeń maszynowo odczytywalnych i kolumnę w manifeście?
 - **Maksymalny udział jednej składowej:** raport ostrzega przy > 5% zdjęć zbioru lub > 25% obserwacji gatunku, ale twardego limitu nie ustalono.
 - **Próg bramki wydania high_stakes:** nadal TBD po pierwszym baseline (bramka do tego czasu zamknięta).
-- **Pełna tablica normalizacji 28 surowych etykiet licencji** do SPDX: czy `license_url` jest zawsze obecny, gdy w `license` brakuje wersji? ML może w razie potrzeby zaproponować tabelę przy implementacji `prepare_data`.
+- **Tablica normalizacji 28 surowych etykiet licencji:** zaproponowana w `configs/license_map_v1.json`. `license_url` nie zawsze jest obecny przy etykiecie bez wersji (np. `CC BY-NC` 667, `CC BY` 813 w całym manifeście); takie wiersze dostają `LicenseRef-<rodzina>-unversioned` i flagę `license_version_unknown`.
 
 **Dla agenta danych:**
 
 - Rewizja `faf75dca9cb5f012023003159f9351da9258f1ec` jest przypięta w kontrakcie.
 - **Znane ryzyko ICC:** gdy konwersja do sRGB się nie powiedzie, piksele zostają bez konwersji i nie ma flagi. Czy warto dodać flagę w późniejszej rewizji manifestu?
-- Plik `data/species-65-20261117/train_only_over_3.csv` (95 wierszy) nie leży jeszcze w repozytorium ML — prośba o dostarczenie kopii do śledzenia w gicie.
+- Plik `data/species-65-20261117/train_only_over_3.csv` (95 wierszy) jest czytany z przypiętej rewizji HF (decyzja 28.11), nie z gita.
+
+## 7. Uwagi implementacyjne (`prepare_data`, 28.11.2026)
+
+- Kolumna autora w przypiętym manifeście nazywa się `author_key`; w tej nocie `author_id` oznacza właśnie ją. Token grupy: `author:<author_key>`.
+- Token obserwacji: `obs:<observation_id>` (surowa wartość, już z prefiksem źródła), a dla pustego `observation_id`: `obs:anon:<source>:<original_sha256[:16]>`.
+- Zaokrąglenie celów: `round_half_up(0.15·O_s)` liczone w liczbach całkowitych jako `(30·O_s + 100) // 200`.
+- Odcisk soli w raportach: `sha256(sól)[:12]`; `scripts/init_env.py` pokazuje ten sam 12-znakowy odcisk i honoruje `GRZYBOBRANIE_SPLIT_SALT_PATH`.
+- Dokładne duplikaty z różnymi `species_slug` są usuwane w całości (wariant ostrożny) i raportowane.
+- Gatunek poniżej progu 55/40 kończy przebieg jako `FAILED`; decyzję (np. `--exclude-species`, zapisane w raporcie) podejmuje człowiek.
+
