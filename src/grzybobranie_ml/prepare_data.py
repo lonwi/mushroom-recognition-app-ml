@@ -161,8 +161,13 @@ def _validate(rows: Sequence[dict[str, Any]]) -> dict[str, list[str]]:
 
 def _dedup(
     rows: list[dict[str, Any]], *, drop_label_conflicts: bool
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Exact dedup over sha256 and original_sha256 (union of both); keep the smallest path."""
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[list[tuple[str, str]]]]:
+    """Exact dedup over sha256 and original_sha256 (union of both); keep the smallest path.
+
+    Also returns, for every multi-row cluster, the ``(author_key, obs_token)`` pairs of all
+    members (kept and dropped). The splitter unions those pairs into one component so two
+    observations that shared a duplicate photo cannot land in different splits.
+    """
     parent = list(range(len(rows)))
 
     def find(i: int) -> int:
@@ -188,19 +193,35 @@ def _dedup(
     kept: list[dict[str, Any]] = []
     dropped_dup = 0
     conflict_rows = 0
-    conflict_examples: list[str] = []
+    conflict_examples: list[dict[str, Any]] = []
     dup_clusters = 0
+    extra_unions: list[list[tuple[str, str]]] = []
+    multi_obs_clusters = 0
+    distinct_obs_linked = 0
     for members in clusters.values():
         if len(members) == 1:
             kept.append(rows[members[0]])
             continue
         dup_clusters += 1
         members.sort(key=lambda i: _s(rows[i]["path"]))
+        cluster_pairs = [
+            (_s(rows[i]["author_key"]), rows[i]["obs_token"]) for i in members
+        ]
+        extra_unions.append(cluster_pairs)
+        n_obs = len({p[1] for p in cluster_pairs})
+        if n_obs > 1:
+            multi_obs_clusters += 1
+            distinct_obs_linked += n_obs
         labels = {_s(rows[i]["species_slug"]) for i in members}
         if drop_label_conflicts and len(labels) > 1:
             conflict_rows += len(members)
-            if len(conflict_examples) < EXAMPLES:
-                conflict_examples.append(_s(rows[members[0]]["path"]))
+            conflict_examples.append(
+                {
+                    "paths": [_s(rows[i]["path"]) for i in members],
+                    "species": sorted(labels),
+                    "observation_ids": [_s(rows[i]["observation_id"]) for i in members],
+                }
+            )
             continue
         kept.append(rows[members[0]])
         dropped_dup += len(members) - 1
@@ -209,9 +230,11 @@ def _dedup(
         "duplicate_clusters": dup_clusters,
         "dropped_duplicates": dropped_dup,
         "dropped_label_conflict_rows": conflict_rows,
-        "label_conflict_examples": conflict_examples,
+        "label_conflicts": conflict_examples,
+        "clusters_linking_distinct_observations": multi_obs_clusters,
+        "observations_in_multi_obs_clusters": distinct_obs_linked,
     }
-    return kept, stats
+    return kept, stats, extra_unions
 
 
 def _component_warnings(
@@ -288,9 +311,12 @@ def prepare(
     # 2. licences
     lic_errors: dict[str, int] = Counter()
     lic_examples: dict[str, list[str]] = defaultdict(list)
+    assumed_cc40: Counter[str] = Counter()
     for r in rows:
         try:
-            info = license_map.normalize(_s(r["license"]), _s(r["license_url"]))
+            info = license_map.normalize(
+                _s(r["license"]), _s(r["license_url"]), _s(r["source"])
+            )
         except LicenseError as exc:
             msg = str(exc)
             lic_errors[msg] += 1
@@ -301,6 +327,20 @@ def prepare(
         r["license_family"] = info.family
         r["license_version_unknown"] = info.version_unknown
         r["license_ui_ok"] = info.ui_license_ok
+        r["license_version_assumed"] = info.version_assumed
+        if info.version_assumed:
+            assumed_cc40[info.family] += 1
+    report["license_assumptions"] = {
+        "inaturalist_unversioned_cc_as_4.0": {
+            "applied_to_rows": sum(assumed_cc40.values()),
+            "by_family": dict(sorted(assumed_cc40.items())),
+            "note": (
+                "source=inaturalist and no usable license_url: unversioned CC-BY / "
+                "CC-BY-NC / CC-BY-SA treated as version 4.0 (SPDX *-4.0). Other sources "
+                "stay LicenseRef-*-unversioned. A metadata refresh on HF is pending."
+            ),
+        }
+    }
     if lic_errors:
         report["license_errors"] = [
             {"error": k, "count": v, "examples": lic_examples[k]}
@@ -348,13 +388,26 @@ def prepare(
         failures.append({"step": "ood_disjointness", "overlap": overlap_after})
         return _finish("FAILED", report, failures)
 
-    # 4. exact dedup
-    train_pool, dedup_train = _dedup(train_pool, drop_label_conflicts=True)
-    ood, dedup_ood = _dedup(ood, drop_label_conflicts=False)
+    # 4. exact dedup (union observations that share a duplicate photo, then drop copies)
+    def _attach_obs(rows_: list[dict[str, Any]]) -> None:
+        for r in rows_:
+            r["obs_token"] = observation_token(
+                _s(r["observation_id"]), _s(r["source"]), _s(r["original_sha256"])
+            )
+
+    _attach_obs(train_pool)
+    _attach_obs(ood)
+    train_pool, dedup_train, dup_unions = _dedup(train_pool, drop_label_conflicts=True)
+    ood, dedup_ood, _ = _dedup(ood, drop_label_conflicts=False)
     report["dedup"] = {
         "training_pool": dedup_train,
         "ood": dedup_ood,
         "near_duplicates": "skipped: no similarity data (no pHash) in the manifest",
+        "label_conflict_policy": (
+            "clusters with conflicting species_slug are dropped in full "
+            "(conservative). Known case in faf75dca: boletus_pinophilus/567847444 "
+            "(inat:314398340) vs boletus_reticulatus/567846205 (inat:314398341)."
+        ),
     }
 
     # 5. head classes (K=67) from configs/pokrycie-67.csv; never filtered by `set`
@@ -415,19 +468,14 @@ def prepare(
         failures.append({"step": "thresholds", "species_below_threshold": below})
 
     # 7. split
-    obs_tokens = [
-        observation_token(
-            _s(r["observation_id"]), _s(r["source"]), _s(r["original_sha256"])
-        )
-        for r in kept
-    ]
-    for r, tok in zip(kept, obs_tokens, strict=True):
-        r["obs_token"] = tok
+    obs_tokens = [r["obs_token"] for r in kept]
     report["observation_ids"] = {
         "empty_in_filtered_set": sum(1 for t in obs_tokens if is_fallback_token(t)),
         "fallback": "anon:<source>:<original_sha256[:16]> (grouping only)",
     }
-    group_keys = build_groups([_s(r["author_key"]) for r in kept], obs_tokens)
+    group_keys = build_groups(
+        [_s(r["author_key"]) for r in kept], obs_tokens, extra_unions=dup_unions
+    )
     for r, g in zip(kept, group_keys, strict=True):
         r["group_key"] = g
     report["groups"] = len(set(group_keys))
@@ -604,6 +652,9 @@ def _license_breakdown(
         "training_version_unknown": sum(
             1 for r in rows if r["license_version_unknown"]
         ),
+        "training_version_assumed_inat_cc40": sum(
+            1 for r in rows if r.get("license_version_assumed")
+        ),
         "training_ui_allowed": sum(1 for r in rows if r["ui_allowed"]),
         "training_ui_excluded_by_list": sum(
             1 for r in rows if r["license_ui_ok"] and not r["ui_allowed"]
@@ -725,6 +776,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "warnings",
         "largest_components",
         "anomalies",
+        "license_assumptions",
     ):
         if key in report:
             lines += [

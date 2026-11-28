@@ -84,8 +84,16 @@ class _UnionFind:
             self.parent[rb] = ra
 
 
-def build_groups(author_keys: Sequence[str], obs_tokens: Sequence[str]) -> list[str]:
-    """Return group_key per row: the smallest token (UTF-8 bytes order) in its component."""
+def build_groups(
+    author_keys: Sequence[str],
+    obs_tokens: Sequence[str],
+    extra_unions: Sequence[Sequence[tuple[str, str]]] | None = None,
+) -> list[str]:
+    """Return group_key per row: the smallest token (UTF-8 bytes order) in its component.
+
+    ``extra_unions`` are clusters of ``(author_key, obs_token)`` pairs that must share a
+    component (exact-duplicate photo clusters, including dropped copies).
+    """
     if len(author_keys) != len(obs_tokens):
         raise ValueError("author_keys and obs_tokens must have equal length")
     uf = _UnionFind()
@@ -95,6 +103,16 @@ def build_groups(author_keys: Sequence[str], obs_tokens: Sequence[str]) -> list[
         o = f"obs:{obs}"
         uf.union(a, o)
         pairs.append(a)
+    if extra_unions:
+        for cluster in extra_unions:
+            tokens: list[str] = []
+            for author, obs in cluster:
+                a = f"author:{author}"
+                o = f"obs:{obs}"
+                uf.union(a, o)
+                tokens.append(a)
+            for t in tokens[1:]:
+                uf.union(tokens[0], t)
     members: dict[str, list[str]] = {}
     for token in list(uf.parent):
         members.setdefault(uf.find(token), []).append(token)

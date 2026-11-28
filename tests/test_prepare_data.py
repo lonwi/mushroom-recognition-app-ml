@@ -77,7 +77,14 @@ def test_happy_path_and_determinism() -> None:
     assert rep["anomalies"]["mixed_species_observations"] == 0
     assert len(rep["largest_components"]) == 10
     assert rep["thresholds"]["beta"]["threshold"] == 55
-    assert rep["licenses"]["training_version_unknown"] == 90
+    assert rep["licenses"]["training_version_unknown"] == 0
+    assert rep["licenses"]["training_version_assumed_inat_cc40"] == 90
+    assert (
+        rep["license_assumptions"]["inaturalist_unversioned_cc_as_4.0"][
+            "applied_to_rows"
+        ]
+        == 90
+    )
     assert "salt" not in json.dumps(rep).replace("salt_fingerprint", "")
 
 
@@ -127,6 +134,7 @@ def test_exact_dedup_and_label_conflict() -> None:
     d = res.report["dedup"]["training_pool"]
     assert d["dropped_duplicates"] == 1
     assert d["dropped_label_conflict_rows"] == 2
+    assert d["label_conflicts"][0]["species"] == ["alpha", "beta"]
     paths = {r["path"] for r in res.rows}
     assert rows[0]["path"] in paths and "images/alpha/zzzz.jpg" not in paths
     assert rows[3]["path"] not in paths
@@ -218,3 +226,50 @@ def test_cli_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     assert report["status"] == "OK"
     assert len(json.loads((out / "labels.json").read_text())["classes"]) == 67
     assert "cli-salt" not in (out / "split_report.json").read_text(encoding="utf-8")
+
+
+def test_duplicate_photo_unions_distinct_observations() -> None:
+    """Two otherwise unrelated observations that share a photo must be one split group."""
+    rows = _base()
+    a = _row(
+        "alpha", 100, 0, author_key="inaturalist:alice", observation_id="inat:obs-a"
+    )
+    a2 = _row(
+        "alpha", 100, 1, author_key="inaturalist:alice", observation_id="inat:obs-a"
+    )
+    b = _row("alpha", 200, 0, author_key="inaturalist:bob", observation_id="inat:obs-b")
+    b2 = _row(
+        "alpha", 200, 1, author_key="inaturalist:bob", observation_id="inat:obs-b"
+    )
+    b["sha256"] = a["sha256"]
+    res = prepare([*rows, a, a2, b, b2], CLASSES, LIC, [], SALT)
+    assert res.ok
+    by = {r["path"]: r for r in res.rows if r["split"] != "ood"}
+    assert a["path"] in by and b["path"] not in by
+    assert a2["path"] in by and b2["path"] in by
+    assert by[a2["path"]]["group_key"] == by[b2["path"]]["group_key"]
+    assert by[a2["path"]]["split"] == by[b2["path"]]["split"]
+    d = res.report["dedup"]["training_pool"]
+    assert d["clusters_linking_distinct_observations"] >= 1
+    # Without the union, alice and bob would be two groups: they do not share an author.
+    assert by[a["path"]]["group_key"] == by[b2["path"]]["group_key"]
+
+
+def test_label_conflict_cluster_still_unions_remaining_photos() -> None:
+    """Dropping a conflicting pair still groups the remaining photos of both observations."""
+    rows = _base()
+    a = _row(
+        "alpha", 100, 0, author_key="inaturalist:alice", observation_id="inat:obs-a"
+    )
+    a2 = _row(
+        "alpha", 100, 1, author_key="inaturalist:alice", observation_id="inat:obs-a"
+    )
+    b = _row("beta", 200, 0, author_key="inaturalist:bob", observation_id="inat:obs-b")
+    b2 = _row("beta", 200, 1, author_key="inaturalist:bob", observation_id="inat:obs-b")
+    b["original_sha256"] = a["original_sha256"]
+    res = prepare([*rows, a, a2, b, b2], CLASSES, LIC, [], SALT)
+    assert res.ok
+    by = {r["path"]: r for r in res.rows if r["split"] != "ood"}
+    assert a["path"] not in by and b["path"] not in by
+    assert by[a2["path"]]["group_key"] == by[b2["path"]]["group_key"]
+    assert by[a2["path"]]["split"] == by[b2["path"]]["split"]

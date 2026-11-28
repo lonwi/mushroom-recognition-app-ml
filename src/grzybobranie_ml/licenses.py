@@ -8,6 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+# Unversioned CC-BY / CC-BY-NC / CC-BY-SA from iNaturalist with no usable URL → 4.0.
+INATURALIST_CC40_FAMILIES = frozenset({"CC-BY", "CC-BY-NC", "CC-BY-SA"})
+INATURALIST_CC_DEFAULT_VERSION = "4.0"
+
 _CC_URL = re.compile(
     r"creativecommons\.org/(?P<kind>licenses/[a-z-]+|publicdomain/zero)"
     r"/(?P<version>\d+\.\d+)(?:/(?P<jur>[a-z]{2}))?/?",
@@ -29,6 +33,7 @@ class LicenseInfo:
     version_unknown: bool
     ui_license_ok: bool
     train_ok: bool
+    version_assumed: bool = False
 
 
 @dataclass(frozen=True)
@@ -59,7 +64,9 @@ class LicenseMap:
             spdx_listed_ports=frozenset(doc.get("spdx_listed_ports", [])),
         )
 
-    def normalize(self, raw: str, url: str | None) -> LicenseInfo:
+    def normalize(
+        self, raw: str, url: str | None, source: str | None = None
+    ) -> LicenseInfo:
         label = (raw or "").strip()
         entry = self.labels.get(label)
         if entry is None:
@@ -90,12 +97,22 @@ class LicenseMap:
             version = url_version
             jur = jur or url_jur
 
+        version_assumed = False
         if "spdx" in fam:
             spdx = str(fam["spdx"])
             version_unknown = False
         else:
             if version is None and fam.get("default_version"):
                 version = str(fam["default_version"])
+            # Data-agent answer (28.11): unversioned CC labels from iNaturalist
+            # without a usable license_url are treated as version 4.0.
+            if (
+                version is None
+                and (source or "").strip() == "inaturalist"
+                and family in INATURALIST_CC40_FAMILIES
+            ):
+                version = INATURALIST_CC_DEFAULT_VERSION
+                version_assumed = True
             if version is None:
                 spdx = f"LicenseRef-{family}-unversioned"
                 version_unknown = True
@@ -116,4 +133,5 @@ class LicenseMap:
             version_unknown=version_unknown,
             ui_license_ok=bool(fam.get("ui")),
             train_ok=bool(fam.get("train")),
+            version_assumed=version_assumed,
         )

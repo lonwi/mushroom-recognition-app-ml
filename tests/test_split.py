@@ -151,3 +151,17 @@ def test_salt_loading(tmp_path, monkeypatch) -> None:
     empty.write_text("  \n", encoding="utf-8")
     with pytest.raises(SaltError):
         load_salt(empty)
+
+
+def test_extra_unions_merge_otherwise_disjoint_components() -> None:
+    authors = ["alice", "bob", "carol"]
+    obs = ["oa", "ob", "oc"]
+    plain = build_groups(authors, obs)
+    assert len(set(plain)) == 3
+    merged = build_groups(
+        authors,
+        obs,
+        extra_unions=[[("alice", "oa"), ("bob", "ob")]],
+    )
+    assert merged[0] == merged[1]
+    assert merged[2] != merged[0]

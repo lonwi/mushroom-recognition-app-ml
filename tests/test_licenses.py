@@ -61,6 +61,7 @@ def test_unversioned_without_url_is_flagged() -> None:
     info = MAP.normalize("CC BY-NC", "")
     assert info.spdx == "LicenseRef-CC-BY-NC-unversioned"
     assert info.version_unknown
+    assert info.version_assumed is False
 
 
 def test_unknown_label_fails() -> None:
@@ -80,3 +81,34 @@ def test_unknown_label_fails() -> None:
 def test_label_url_conflict_fails(label: str, url: str) -> None:
     with pytest.raises(LicenseError, match="conflicts"):
         MAP.normalize(label, url)
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["CC BY", "CC BY-NC", "CC BY-SA"],
+)
+def test_inaturalist_unversioned_cc_assumed_4_0(label: str) -> None:
+    info = MAP.normalize(label, "", "inaturalist")
+    family = {"CC BY": "CC-BY", "CC BY-NC": "CC-BY-NC", "CC BY-SA": "CC-BY-SA"}[label]
+    assert info.spdx == f"{family}-4.0"
+    assert info.version == "4.0"
+    assert info.version_unknown is False
+    assert info.version_assumed is True
+
+
+def test_inaturalist_assumption_does_not_override_url_or_cc0() -> None:
+    by = MAP.normalize(
+        "CC BY", "https://creativecommons.org/licenses/by/2.0/", "inaturalist"
+    )
+    assert by.spdx == "CC-BY-2.0"
+    assert by.version_assumed is False
+    cc0 = MAP.normalize("CC0", "", "inaturalist")
+    assert cc0.spdx == "CC0-1.0"
+    assert cc0.version_assumed is False
+
+
+def test_unversioned_non_inaturalist_stays_unknown() -> None:
+    info = MAP.normalize("CC BY-NC", "", "wikimedia_commons")
+    assert info.spdx == "LicenseRef-CC-BY-NC-unversioned"
+    assert info.version_unknown
+    assert info.version_assumed is False

@@ -6,7 +6,8 @@
     "Keys are the exact raw `license` labels from manifest_768.parquet. Any label not listed here fails prepare_data.",
     "Version and jurisdiction come from license_url when it is a creativecommons.org URL; otherwise from the label. A conflict between label and URL fails.",
     "Unversioned CC labels without a usable URL map to LicenseRef-<family>-unversioned and are reported as license_version_unknown.",
-    "Ported CC licences that are not on the SPDX list map to LicenseRef-<family>-<version>-<JUR>."
+    "Ported CC licences that are not on the SPDX list map to LicenseRef-<family>-<version>-<JUR>.",
+    "Unversioned CC-BY / CC-BY-NC / CC-BY-SA with source=inaturalist and no usable license_url are assumed to be version 4.0 in code (recorded in the report); this is not a change of the label table itself."
   ],
   "families": {
     "CC0": {
