@@ -109,9 +109,9 @@ Nadal obowiązujące (nie były przedmiotem tej rundy, bez zmiany): cele 70/15/1
 **Dla Wojciecha / Architekta:**
 
 - **Kontrola opt-out TDM:** agent danych jej nie wykonuje i nie ma kolumny `tdm_optout`. Kontrakt traktuje ten stan jako nieznany. Czy dodać sprawdzanie zastrzeżeń maszynowo odczytywalnych i kolumnę w manifeście?
-- **Maksymalny udział jednej składowej:** raport ostrzega przy > 5% zdjęć zbioru lub > 25% obserwacji gatunku, ale twardego limitu nie ustalono.
+- **Maksymalny udział jednej składowej:** **Decyzja Wojciecha (28.11.2026, 16:56 Europe/Warsaw):** duże składowe tylko ostrzegają (progi 5% zdjęć / 25% obserwacji gatunku); twardego limitu nie ma. `cortinarius_orellanus` (jedna składowa ≈ 53,5% obserwacji) do sprawdzenia po baseline.
 - **Próg bramki wydania high_stakes:** nadal TBD po pierwszym baseline (bramka do tego czasu zamknięta).
-- **Tablica normalizacji 28 surowych etykiet licencji:** zaproponowana w `configs/license_map_v1.json`. `license_url` nie zawsze jest obecny przy etykiecie bez wersji (np. `CC BY-NC` 667, `CC BY` 813 w całym manifeście); takie wiersze dostają `LicenseRef-<rodzina>-unversioned` i flagę `license_version_unknown`.
+- **Tablica normalizacji 28 surowych etykiet licencji:** w `configs/license_map_v1.json`. `license_url` nie zawsze jest obecny (ok. 2600 wierszy w rewizji faf75dca). **Odpowiedź agenta danych (28.11):** dla `source=inaturalist` etykiety CC-BY / CC-BY-NC / CC-BY-SA bez wersji przyjmujemy jako **4.0** i odnotowujemy to w raporcie; z pozostałych źródeł zostaje `LicenseRef-*-unversioned`. Odświeżenie metadanych na HF czeka na decyzję Wojciecha.
 
 **Dla agenta danych:**
 
@@ -126,5 +126,10 @@ Nadal obowiązujące (nie były przedmiotem tej rundy, bez zmiany): cele 70/15/1
 - Zaokrąglenie celów: `round_half_up(0.15·O_s)` liczone w liczbach całkowitych jako `(30·O_s + 100) // 200`.
 - Odcisk soli w raportach: `sha256(sól)[:12]`; `scripts/init_env.py` pokazuje ten sam 12-znakowy odcisk i honoruje `GRZYBOBRANIE_SPLIT_SALT_PATH`.
 - Dokładne duplikaty z różnymi `species_slug` są usuwane w całości (wariant ostrożny) i raportowane.
-- Gatunek poniżej progu 55/40 kończy przebieg jako `FAILED`; decyzję (np. `--exclude-species`, zapisane w raporcie) podejmuje człowiek.
+- **Decyzja Wojciecha (28.11.2026, 16:56 Europe/Warsaw):** gatunek poniżej progu 55/40 kończy cały przebieg jako `FAILED`. Wykluczenie jest wyłącznie ręczne, przez `--exclude-species`, i jest zapisywane w raporcie. `prepare_data` sama nie zmienia listy klas.
+- **`labels.json`:** kolejność alfabetyczna po `species_slug`, **zamrożona**; to kontrakt z aplikacją RN.
+- Duże składowe tylko ostrzegają; `cortinarius_orellanus` do sprawdzenia po baseline.
+- Dokładne duplikaty: przed odrzuceniem kopii składowe są łączone przez klaster (wspólne zdjęcie = jedna grupa podziału), żeby nie było wycieku między obserwacjami. Powtórzenia sha256/original_sha256 w starych setach to luki deduplikacji (agent danych, 28.11).
+- Konflikt etykiet: jedyny znany przypadek w faf75dca to `boletus_pinophilus/567847444` (`inat:314398340`) vs `boletus_reticulatus/567846205` (`inat:314398341`). Odrzucenie obu jest poprawne.
+- Dla `source=inaturalist` etykiety CC-BY / CC-BY-NC / CC-BY-SA bez wersji i bez użytecznego `license_url` są traktowane jako 4.0 (założenie w raporcie). Inne źródła: `LicenseRef-*-unversioned`.
 
