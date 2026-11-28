@@ -120,7 +120,7 @@ hf auth whoami
 
 ## 4. Roadmap (P0–P9) & Planned CLI
 
-All Python entry points use the package layout `python -m grzybobranie_ml.<module>` from the repo virtualenv (`.venv`). Apart from `prepare_data`, these modules are **not implemented in v0.1.0**; the commands below are the target interface.
+All Python entry points use the package layout `python -m grzybobranie_ml.<module>` from the repo virtualenv (`.venv`). Apart from `prepare_data` and `pack_shards`, these modules are **not implemented in v0.1.0**; the commands below are the target interface.
 
 | Stage | Status | Purpose |
 |---|---|---|
@@ -135,7 +135,7 @@ All Python entry points use the package layout `python -m grzybobranie_ml.<modul
 | **P8** Ship gates & model card | **Planned** | Fail-closed acceptance gates and `docs/model-card.md`. |
 | **P9** Manifest release | **Planned** | Validate and publish `model-manifest.json` to `HF_MODEL_REPO`. |
 
-Planned commands (only `prepare_data` runs today; the other modules are missing):
+Planned commands (only `prepare_data` and `pack_shards` run today; the other modules are missing):
 
 ```bash
 python -m grzybobranie_ml.local_drop \
@@ -144,7 +144,7 @@ python -m grzybobranie_ml.local_drop \
   --push-to-hf          # optional: uploads a validated batch to HF_DATASET_REPO
 
 python -m grzybobranie_ml.prepare_data          # implemented; see DATA_CONTRACT.md §5
-python -m grzybobranie_ml.pack_shards
+python -m grzybobranie_ml.pack_shards           # implemented; see DATA_CONTRACT.md §6
 
 python -m grzybobranie_ml.train \
   --model mobilenetv4_conv_small.e2400_r224_in1k \
