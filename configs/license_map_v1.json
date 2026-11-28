@@ -1,0 +1,200 @@
+{
+  "version": "license_map_v1",
+  "date": "2026-11-28",
+  "hf_revision": "faf75dca9cb5f012023003159f9351da9258f1ec",
+  "notes": [
+    "Keys are the exact raw `license` labels from manifest_768.parquet. Any label not listed here fails prepare_data.",
+    "Version and jurisdiction come from license_url when it is a creativecommons.org URL; otherwise from the label. A conflict between label and URL fails.",
+    "Unversioned CC labels without a usable URL map to LicenseRef-<family>-unversioned and are reported as license_version_unknown.",
+    "Ported CC licences that are not on the SPDX list map to LicenseRef-<family>-<version>-<JUR>.",
+    "Unversioned CC-BY / CC-BY-NC / CC-BY-SA with source=inaturalist and no usable license_url are assumed to be version 4.0 in code (recorded in the report); this is not a change of the label table itself."
+  ],
+  "families": {
+    "CC0": {
+      "cc_url_kind": "publicdomain/zero",
+      "ui": true,
+      "train": true,
+      "default_version": "1.0"
+    },
+    "CC-BY": {
+      "cc_url_kind": "licenses/by",
+      "ui": true,
+      "train": true
+    },
+    "CC-BY-NC": {
+      "cc_url_kind": "licenses/by-nc",
+      "ui": false,
+      "train": true
+    },
+    "CC-BY-SA": {
+      "cc_url_kind": "licenses/by-sa",
+      "ui": false,
+      "train": true
+    },
+    "PD": {
+      "cc_url_kind": null,
+      "ui": false,
+      "train": true,
+      "spdx": "LicenseRef-Public-Domain"
+    },
+    "PD-SELF": {
+      "cc_url_kind": null,
+      "ui": false,
+      "train": true,
+      "spdx": "LicenseRef-PD-self"
+    }
+  },
+  "spdx_listed_ports": [
+    "CC-BY-2.5-AU",
+    "CC-BY-3.0-AT",
+    "CC-BY-3.0-DE",
+    "CC-BY-3.0-NL",
+    "CC-BY-3.0-US",
+    "CC-BY-SA-2.0-UK",
+    "CC-BY-SA-2.1-JP",
+    "CC-BY-SA-3.0-AT",
+    "CC-BY-SA-3.0-DE"
+  ],
+  "labels": {
+    "CC0": {
+      "family": "CC0",
+      "version": null,
+      "jurisdiction": null
+    },
+    "CC0 1.0": {
+      "family": "CC0",
+      "version": "1.0",
+      "jurisdiction": null
+    },
+    "CC BY": {
+      "family": "CC-BY",
+      "version": null,
+      "jurisdiction": null
+    },
+    "CC BY 2.0": {
+      "family": "CC-BY",
+      "version": "2.0",
+      "jurisdiction": null
+    },
+    "CC BY 2.0 DE": {
+      "family": "CC-BY",
+      "version": "2.0",
+      "jurisdiction": "DE"
+    },
+    "CC BY 2.5": {
+      "family": "CC-BY",
+      "version": "2.5",
+      "jurisdiction": null
+    },
+    "CC BY 3.0": {
+      "family": "CC-BY",
+      "version": "3.0",
+      "jurisdiction": null
+    },
+    "CC BY 4.0": {
+      "family": "CC-BY",
+      "version": "4.0",
+      "jurisdiction": null
+    },
+    "CC BY-NC": {
+      "family": "CC-BY-NC",
+      "version": null,
+      "jurisdiction": null
+    },
+    "CC BY-NC 4.0": {
+      "family": "CC-BY-NC",
+      "version": "4.0",
+      "jurisdiction": null
+    },
+    "CC BY-SA": {
+      "family": "CC-BY-SA",
+      "version": null,
+      "jurisdiction": null
+    },
+    "CC BY-SA 1.0": {
+      "family": "CC-BY-SA",
+      "version": "1.0",
+      "jurisdiction": null
+    },
+    "CC BY-SA 2.0": {
+      "family": "CC-BY-SA",
+      "version": "2.0",
+      "jurisdiction": null
+    },
+    "CC BY-SA 2.0 DE": {
+      "family": "CC-BY-SA",
+      "version": "2.0",
+      "jurisdiction": "DE"
+    },
+    "CC BY-SA 2.5": {
+      "family": "CC-BY-SA",
+      "version": "2.5",
+      "jurisdiction": null
+    },
+    "CC BY-SA 2.5 SI": {
+      "family": "CC-BY-SA",
+      "version": "2.5",
+      "jurisdiction": "SI"
+    },
+    "CC BY-SA 3.0": {
+      "family": "CC-BY-SA",
+      "version": "3.0",
+      "jurisdiction": null
+    },
+    "CC BY-SA 3.0 AT": {
+      "family": "CC-BY-SA",
+      "version": "3.0",
+      "jurisdiction": "AT"
+    },
+    "CC BY-SA 3.0 DE": {
+      "family": "CC-BY-SA",
+      "version": "3.0",
+      "jurisdiction": "DE"
+    },
+    "CC BY-SA 3.0 EE": {
+      "family": "CC-BY-SA",
+      "version": "3.0",
+      "jurisdiction": "EE"
+    },
+    "CC BY-SA 3.0 ES": {
+      "family": "CC-BY-SA",
+      "version": "3.0",
+      "jurisdiction": "ES"
+    },
+    "CC BY-SA 3.0 FR": {
+      "family": "CC-BY-SA",
+      "version": "3.0",
+      "jurisdiction": "FR"
+    },
+    "CC BY-SA 3.0 NL": {
+      "family": "CC-BY-SA",
+      "version": "3.0",
+      "jurisdiction": "NL"
+    },
+    "CC BY-SA 3.0 NZ": {
+      "family": "CC-BY-SA",
+      "version": "3.0",
+      "jurisdiction": "NZ"
+    },
+    "CC BY-SA 3.0 PL": {
+      "family": "CC-BY-SA",
+      "version": "3.0",
+      "jurisdiction": "PL"
+    },
+    "CC BY-SA 4.0": {
+      "family": "CC-BY-SA",
+      "version": "4.0",
+      "jurisdiction": null
+    },
+    "Public domain": {
+      "family": "PD",
+      "version": null,
+      "jurisdiction": null
+    },
+    "pd-self": {
+      "family": "PD-SELF",
+      "version": null,
+      "jurisdiction": null
+    }
+  }
+}
