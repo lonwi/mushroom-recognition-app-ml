@@ -159,14 +159,10 @@ def _validate(rows: Sequence[dict[str, Any]]) -> dict[str, list[str]]:
     return errors
 
 
-def _dedup(
-    rows: list[dict[str, Any]], *, drop_label_conflicts: bool
-) -> tuple[list[dict[str, Any]], dict[str, Any], list[list[tuple[str, str]]]]:
-    """Exact dedup over sha256 and original_sha256 (union of both); keep the smallest path.
+def _own_clusters(rows: Sequence[dict[str, Any]]) -> list[list[int]]:
+    """Exact-duplicate clusters (union of sha256 and original_sha256); members sorted by path.
 
-    Also returns, for every multi-row cluster, the ``(author_key, obs_token)`` pairs of all
-    members (kept and dropped). The splitter unions those pairs into one component so two
-    observations that shared a duplicate photo cannot land in different splits.
+    Only clusters with at least two members are returned.
     """
     parent = list(range(len(rows)))
 
@@ -189,26 +185,41 @@ def _dedup(
     clusters: dict[int, list[int]] = defaultdict(list)
     for i in range(len(rows)):
         clusters[find(i)].append(i)
+    out = [m for m in clusters.values() if len(m) > 1]
+    for m in out:
+        m.sort(key=lambda i: _s(rows[i]["path"]))
+    out.sort(key=lambda m: _s(rows[m[0]]["path"]))
+    return out
 
-    kept: list[dict[str, Any]] = []
+
+def _pairs(
+    rows: Sequence[dict[str, Any]], members: Sequence[int]
+) -> list[tuple[str, str]]:
+    return [(_s(rows[i]["author_key"]), rows[i]["obs_token"]) for i in members]
+
+
+def _dedup(
+    rows: list[dict[str, Any]], *, drop_label_conflicts: bool
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[list[tuple[str, str]]]]:
+    """Own exact dedup over sha256 and original_sha256; keep the smallest path.
+
+    Also returns, for every multi-row cluster, the ``(author_key, obs_token)`` pairs of all
+    members (kept and dropped). The splitter unions those pairs into one component so two
+    observations that shared a duplicate photo cannot land in different splits.
+    """
+    clusters = _own_clusters(rows)
+    in_cluster = {i for m in clusters for i in m}
+    kept = [r for i, r in enumerate(rows) if i not in in_cluster]
     dropped_dup = 0
     conflict_rows = 0
     conflict_examples: list[dict[str, Any]] = []
-    dup_clusters = 0
     extra_unions: list[list[tuple[str, str]]] = []
     multi_obs_clusters = 0
     distinct_obs_linked = 0
-    for members in clusters.values():
-        if len(members) == 1:
-            kept.append(rows[members[0]])
-            continue
-        dup_clusters += 1
-        members.sort(key=lambda i: _s(rows[i]["path"]))
-        cluster_pairs = [
-            (_s(rows[i]["author_key"]), rows[i]["obs_token"]) for i in members
-        ]
-        extra_unions.append(cluster_pairs)
-        n_obs = len({p[1] for p in cluster_pairs})
+    for members in clusters:
+        pairs = _pairs(rows, members)
+        extra_unions.append(pairs)
+        n_obs = len({p[1] for p in pairs})
         if n_obs > 1:
             multi_obs_clusters += 1
             distinct_obs_linked += n_obs
@@ -227,7 +238,7 @@ def _dedup(
         dropped_dup += len(members) - 1
     kept.sort(key=lambda r: _s(r["path"]))
     stats = {
-        "duplicate_clusters": dup_clusters,
+        "duplicate_clusters": len(clusters),
         "dropped_duplicates": dropped_dup,
         "dropped_label_conflict_rows": conflict_rows,
         "label_conflicts": conflict_examples,
@@ -235,6 +246,190 @@ def _dedup(
         "observations_in_multi_obs_clusters": distinct_obs_linked,
     }
     return kept, stats, extra_unions
+
+
+SIDECAR_COLUMNS = ("path", "sha256", "dup_group", "keep", "reason")
+CONFLICT_REASON = "label_conflict"
+
+
+def load_dedup_sidecar(path: str | Path) -> list[dict[str, Any]]:
+    """Read data/dedup/duplicates_*.csv (path, sha256, dup_group, keep, reason)."""
+    with Path(path).open(encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        missing = [c for c in SIDECAR_COLUMNS if c not in (reader.fieldnames or [])]
+        if missing:
+            raise ValueError(f"{path}: dedup sidecar is missing columns {missing}")
+        out = []
+        for row in reader:
+            keep = (row["keep"] or "").strip().lower()
+            if keep not in {"true", "false"}:
+                raise ValueError(f"{path}: invalid keep value {row['keep']!r}")
+            out.append(
+                {
+                    "path": (row["path"] or "").strip(),
+                    "sha256": (row["sha256"] or "").strip(),
+                    "dup_group": (row["dup_group"] or "").strip(),
+                    "keep": keep == "true",
+                    "reason": (row["reason"] or "").strip(),
+                }
+            )
+        return out
+
+
+def _check_sidecar(
+    sidecar: Sequence[dict[str, Any]], by_path: dict[str, dict[str, Any]]
+) -> dict[str, list[str]]:
+    """Structural checks of the sidecar against the manifest. Empty dict = valid."""
+    errors: dict[str, list[str]] = defaultdict(list)
+    seen: set[str] = set()
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in sidecar:
+        path = e["path"]
+        if path in seen:
+            errors["duplicate_path"].append(path)
+        seen.add(path)
+        row = by_path.get(path)
+        if row is None:
+            errors["path_not_in_manifest"].append(path)
+            continue
+        if _s(row["sha256"]) != e["sha256"]:
+            errors["sha256_mismatch"].append(path)
+        if not e["dup_group"]:
+            errors["empty_dup_group"].append(path)
+        groups[e["dup_group"]].append(e)
+    for g, members in sorted(groups.items()):
+        rows = [by_path[m["path"]] for m in members if m["path"] in by_path]
+        keeps = [m for m in members if m["keep"]]
+        conflict = {m["reason"] for m in members} == {CONFLICT_REASON}
+        species = {_s(r["species_slug"]) for r in rows}
+        if len(members) < 2:
+            errors["group_smaller_than_2"].append(g)
+        if len(keeps) > 1:
+            errors["group_with_multiple_keeps"].append(g)
+        if conflict and keeps:
+            errors["label_conflict_group_with_keep"].append(g)
+        if not conflict and not keeps:
+            errors["group_without_keep"].append(g)
+        if not conflict and len(species) > 1:
+            errors["species_mismatch_without_conflict_reason"].append(g)
+        if len({_s(r["set"]) == OOD_SET for r in rows}) > 1:
+            errors["group_crosses_ood"].append(g)
+    return errors
+
+
+def _dedup_sidecar(
+    rows: list[dict[str, Any]], side: dict[str, dict[str, Any]]
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[list[tuple[str, str]]]]:
+    """Apply the data agent's sidecar (authoritative) to one pool and cross-check own dedup.
+
+    Observations that share a duplicate photo are unioned BEFORE keep=false rows are dropped.
+    The union also covers own-detected clusters, so a duplicate the sidecar missed can never
+    straddle two splits.
+    """
+    idx = {_s(r["path"]): i for i, r in enumerate(rows)}
+    groups: dict[str, list[int]] = defaultdict(list)
+    absent = 0
+    for e in side.values():
+        i = idx.get(e["path"])
+        if i is None:
+            absent += 1
+        else:
+            groups[e["dup_group"]].append(i)
+
+    drop: set[int] = set()
+    unions: list[list[tuple[str, str]]] = []
+    conflict_rows = 0
+    conflict_examples: list[dict[str, Any]] = []
+    multi_obs = 0
+    obs_linked = 0
+    dropped_dup = 0
+    sidecar_clusters = 0
+    for g in sorted(groups):
+        # members outside this pool (e.g. removed earlier) are simply absent
+        members_all = sorted(groups[g], key=lambda i: _s(rows[i]["path"]))
+        pairs = _pairs(rows, members_all)
+        if len(members_all) > 1:
+            sidecar_clusters += 1
+            unions.append(pairs)
+            n_obs = len({p[1] for p in pairs})
+            if n_obs > 1:
+                multi_obs += 1
+                obs_linked += n_obs
+        reasons = {side[_s(rows[i]["path"])]["reason"] for i in members_all}
+        for i in members_all:
+            if not side[_s(rows[i]["path"])]["keep"]:
+                drop.add(i)
+        if reasons == {CONFLICT_REASON}:
+            conflict_rows += len(members_all)
+            conflict_examples.append(
+                {
+                    "dup_group": g,
+                    "paths": [_s(rows[i]["path"]) for i in members_all],
+                    "species": sorted(
+                        {_s(rows[i]["species_slug"]) for i in members_all}
+                    ),
+                    "observation_ids": [
+                        _s(rows[i]["observation_id"]) for i in members_all
+                    ],
+                }
+            )
+        else:
+            dropped_dup += sum(
+                1 for i in members_all if not side[_s(rows[i]["path"])]["keep"]
+            )
+
+    # cross-check against our own sha256 / original_sha256 clustering
+    own = _own_clusters(rows)
+    own_sets = {frozenset(_s(rows[i]["path"]) for i in m) for m in own}
+    side_sets = {
+        frozenset(_s(rows[i]["path"]) for i in m) for m in groups.values() if len(m) > 1
+    }
+    own_drop: set[str] = set()
+    for m in own:
+        labels = {_s(rows[i]["species_slug"]) for i in m}
+        if len(labels) > 1:
+            own_drop.update(_s(rows[i]["path"]) for i in m)
+        else:
+            own_drop.update(_s(rows[i]["path"]) for i in m[1:])
+    side_drop = {_s(rows[i]["path"]) for i in drop}
+    for m in own:  # unions through own clusters too (leak safety)
+        unions.append(_pairs(rows, m))
+    cross = {
+        "own_clusters": len(own),
+        "sidecar_groups_in_pool": len(side_sets),
+        "groups_only_in_own": len(own_sets - side_sets),
+        "groups_only_in_sidecar": len(side_sets - own_sets),
+        "dropped_by_sidecar": len(side_drop),
+        "dropped_by_own": len(own_drop),
+        "own_would_drop_but_sidecar_keeps": len(own_drop - side_drop),
+        "sidecar_drops_but_own_keeps": len(side_drop - own_drop),
+        "sidecar_rows_of_other_pool": absent,
+        "identical": own_sets == side_sets and own_drop == side_drop,
+        "examples": {
+            "groups_only_in_own": [
+                sorted(x) for x in sorted(own_sets - side_sets, key=sorted)[:EXAMPLES]
+            ],
+            "groups_only_in_sidecar": [
+                sorted(x) for x in sorted(side_sets - own_sets, key=sorted)[:EXAMPLES]
+            ],
+            "own_would_drop_but_sidecar_keeps": sorted(own_drop - side_drop)[:EXAMPLES],
+            "sidecar_drops_but_own_keeps": sorted(side_drop - own_drop)[:EXAMPLES],
+        },
+    }
+    kept = sorted(
+        (r for i, r in enumerate(rows) if i not in drop), key=lambda r: _s(r["path"])
+    )
+    stats = {
+        "source": "sidecar",
+        "duplicate_clusters": sidecar_clusters,
+        "dropped_duplicates": dropped_dup,
+        "dropped_label_conflict_rows": conflict_rows,
+        "label_conflicts": conflict_examples,
+        "clusters_linking_distinct_observations": multi_obs,
+        "observations_in_multi_obs_clusters": obs_linked,
+        "cross_check_own_dedup": cross,
+    }
+    return kept, stats, unions
 
 
 def _component_warnings(
@@ -281,6 +476,8 @@ def prepare(
     salt: bytes,
     *,
     excluded_species: Iterable[str] = (),
+    dedup_sidecar: Sequence[dict[str, Any]] | None = None,
+    assume_inaturalist_cc40: bool = False,
     meta: dict[str, Any] | None = None,
 ) -> PrepareResult:
     """Pure pipeline: no I/O. Returns status, output rows and the report dictionary."""
@@ -315,7 +512,9 @@ def prepare(
     for r in rows:
         try:
             info = license_map.normalize(
-                _s(r["license"]), _s(r["license_url"]), _s(r["source"])
+                _s(r["license"]),
+                _s(r["license_url"]),
+                _s(r["source"]) if assume_inaturalist_cc40 else None,
             )
         except LicenseError as exc:
             msg = str(exc)
@@ -332,12 +531,14 @@ def prepare(
             assumed_cc40[info.family] += 1
     report["license_assumptions"] = {
         "inaturalist_unversioned_cc_as_4.0": {
+            "enabled": assume_inaturalist_cc40,
             "applied_to_rows": sum(assumed_cc40.values()),
             "by_family": dict(sorted(assumed_cc40.items())),
             "note": (
-                "source=inaturalist and no usable license_url: unversioned CC-BY / "
-                "CC-BY-NC / CC-BY-SA treated as version 4.0 (SPDX *-4.0). Other sources "
-                "stay LicenseRef-*-unversioned. A metadata refresh on HF is pending."
+                "When enabled: source=inaturalist, no usable license_url, unversioned "
+                "CC-BY / CC-BY-NC / CC-BY-SA treated as version 4.0. Disabled for the "
+                "2168f572 pin because license_url was refreshed on HF; rows that still "
+                "lack a URL stay LicenseRef-*-unversioned and are training-only."
             ),
         }
     }
@@ -353,11 +554,31 @@ def prepare(
     manifest_paths = {_s(r["path"]) for r in rows}
     for r in rows:
         r["is_ood"] = _s(r["set"]) == OOD_SET
-        r["ui_allowed"] = bool(r["license_ui_ok"]) and _s(r["path"]) not in ui_excl
+        r["license_url_missing"] = not _s(r["license_url"]).strip()
+        r["ui_allowed"] = (
+            bool(r["license_ui_ok"])
+            and not r["license_url_missing"]
+            and _s(r["path"]) not in ui_excl
+        )
     report["ui_exclusions"] = {
         "listed": len(ui_excl),
         "matched_in_manifest": len(ui_excl & manifest_paths),
         "not_in_manifest": sorted(ui_excl - manifest_paths)[:EXAMPLES],
+    }
+    missing_url = [r for r in rows if r["license_url_missing"]]
+    report["license_url_missing"] = {
+        "rows": len(missing_url),
+        "rule": "empty license_url => training-only, never ui_allowed",
+        "ui_excluded_by_rule": sum(1 for r in missing_url if r["license_ui_ok"]),
+        "paths": [
+            {
+                "path": _s(r["path"]),
+                "license": _s(r["license"]),
+                "source": _s(r["source"]),
+                "set": _s(r["set"]),
+            }
+            for r in sorted(missing_url, key=lambda r: _s(r["path"]))[:EXAMPLES]
+        ],
     }
     report["tdm_optout"] = "unknown (no column in manifest)"
 
@@ -397,15 +618,37 @@ def prepare(
 
     _attach_obs(train_pool)
     _attach_obs(ood)
-    train_pool, dedup_train, dup_unions = _dedup(train_pool, drop_label_conflicts=True)
-    ood, dedup_ood, _ = _dedup(ood, drop_label_conflicts=False)
+    if dedup_sidecar is None:
+        train_pool, dedup_train, dup_unions = _dedup(
+            train_pool, drop_label_conflicts=True
+        )
+        ood, dedup_ood, _ = _dedup(ood, drop_label_conflicts=False)
+        dedup_source = "own (sha256 / original_sha256), no sidecar given"
+    else:
+        by_path = {_s(r["path"]): r for r in rows}
+        side_errors = _check_sidecar(dedup_sidecar, by_path)
+        if side_errors:
+            report["dedup"] = {
+                "source": "sidecar",
+                "errors": {
+                    k: {"count": len(v), "examples": v[:EXAMPLES]}
+                    for k, v in sorted(side_errors.items())
+                },
+            }
+            failures.append({"step": "dedup_sidecar", "errors": sorted(side_errors)})
+            return _finish("FAILED", report, failures)
+        side = {e["path"]: e for e in dedup_sidecar}
+        train_pool, dedup_train, dup_unions = _dedup_sidecar(train_pool, side)
+        ood, dedup_ood, _ = _dedup_sidecar(ood, side)
+        dedup_source = "sidecar (authoritative), cross-checked against own dedup"
     report["dedup"] = {
+        "source": dedup_source,
         "training_pool": dedup_train,
         "ood": dedup_ood,
         "near_duplicates": "skipped: no similarity data (no pHash) in the manifest",
         "label_conflict_policy": (
             "clusters with conflicting species_slug are dropped in full "
-            "(conservative). Known case in faf75dca: boletus_pinophilus/567847444 "
+            "(conservative). Known case: boletus_pinophilus/567847444 "
             "(inat:314398340) vs boletus_reticulatus/567846205 (inat:314398341)."
         ),
     }
@@ -655,6 +898,9 @@ def _license_breakdown(
         "training_version_assumed_inat_cc40": sum(
             1 for r in rows if r.get("license_version_assumed")
         ),
+        "training_license_url_missing": sum(
+            1 for r in rows if r["license_url_missing"]
+        ),
         "training_ui_allowed": sum(1 for r in rows if r["ui_allowed"]),
         "training_ui_excluded_by_list": sum(
             1 for r in rows if r["license_ui_ok"] and not r["ui_allowed"]
@@ -683,6 +929,7 @@ def _out_row(r: dict[str, Any], split: str, class_index: int | None) -> dict[str
         "license_spdx": r["license_spdx"],
         "license_family": r["license_family"],
         "license_version_unknown": bool(r["license_version_unknown"]),
+        "license_url_missing": bool(r["license_url_missing"]),
         "ui_allowed": bool(r["ui_allowed"]),
         "width": int(r["width"]),
         "height": int(r["height"]),
@@ -777,6 +1024,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         "largest_components",
         "anomalies",
         "license_assumptions",
+        "license_url_missing",
     ):
         if key in report:
             lines += [
@@ -852,6 +1100,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     ap.add_argument("--ui-exclusions", help="local train_only_over_3.csv")
     ap.add_argument(
+        "--dedup-sidecar",
+        help="local data/dedup/duplicates_*.csv (default: from configs/data.json)",
+    )
+    ap.add_argument(
         "--fetch",
         action="store_true",
         help="download manifest + UI list at the pinned revision",
@@ -878,7 +1130,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         _fetch(
             cfg["hf_dataset_repo"],
             revision,
-            [cfg["manifest"], cfg["ui_exclusions"]],
+            [
+                cfg["manifest"],
+                cfg["ui_exclusions"],
+                *([cfg["dedup_sidecar"]] if cfg.get("dedup_sidecar") else []),
+            ],
             raw_dir,
         )
     manifest_path = Path(args.manifest) if args.manifest else raw_dir / cfg["manifest"]
@@ -887,6 +1143,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.ui_exclusions
         else raw_dir / cfg["ui_exclusions"]
     )
+
+    sidecar_path: Path | None = None
+    if args.dedup_sidecar:
+        sidecar_path = Path(args.dedup_sidecar)
+    elif cfg.get("dedup_sidecar"):
+        sidecar_path = raw_dir / cfg["dedup_sidecar"]
 
     salt_path = salt_path_from_env()
     salt = load_salt(salt_path)
@@ -901,6 +1163,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "ui_exclusions_sha256": sha256_file(ui_path),
         "classes_csv": cfg["classes_csv"],
     }
+    sidecar = None
+    if sidecar_path is not None:
+        meta["dedup_sidecar_path"] = str(sidecar_path)
+        meta["dedup_sidecar_sha256"] = sha256_file(sidecar_path)
+        sidecar = load_dedup_sidecar(sidecar_path)
     rows = read_manifest(manifest_path)
     result = prepare(
         rows,
@@ -909,6 +1176,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         load_ui_exclusions(ui_path),
         salt,
         excluded_species=args.exclude_species,
+        dedup_sidecar=sidecar,
+        assume_inaturalist_cc40=bool(cfg.get("assume_inaturalist_cc40", False)),
         meta=meta,
     )
     written = write_outputs(result, Path(args.out))

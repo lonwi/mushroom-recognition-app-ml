@@ -1,8 +1,10 @@
 {
   "hf_dataset_repo": "lonwi/grzybobranie-zdjecia",
-  "hf_dataset_revision": "faf75dca9cb5f012023003159f9351da9258f1ec",
+  "hf_dataset_revision": "2168f5721927f1cf59a60c40e82b4c9cfd1ac38f",
   "manifest": "manifest_768.parquet",
   "ui_exclusions": "data/species-65-20261117/train_only_over_3.csv",
+  "dedup_sidecar": "data/dedup/duplicates_20261128.csv",
+  "assume_inaturalist_cc40": false,
   "recipe": "jpeg_q85_max768_v1",
   "classes_csv": "configs/pokrycie-67.csv",
   "license_map": "configs/license_map_v1.json"
