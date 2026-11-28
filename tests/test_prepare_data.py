@@ -8,6 +8,7 @@ from grzybobranie_ml.licenses import LicenseMap
 from grzybobranie_ml.prepare_data import (
     ClassSpec,
     load_classes,
+    load_dedup_sidecar,
     main,
     prepare,
     write_outputs,
@@ -58,8 +59,10 @@ def _base() -> list[dict]:
 
 def test_happy_path_and_determinism() -> None:
     rows = _base() + _species("reserve_sp", 5) + _species("x", 2, set="ood-v1")
-    r1 = prepare(rows, CLASSES, LIC, [], SALT)
-    r2 = prepare(list(reversed(rows)), CLASSES, LIC, [], SALT)
+    r1 = prepare(rows, CLASSES, LIC, [], SALT, assume_inaturalist_cc40=True)
+    r2 = prepare(
+        list(reversed(rows)), CLASSES, LIC, [], SALT, assume_inaturalist_cc40=True
+    )
     assert r1.ok, r1.report["failures"]
     assert r1.rows == r2.rows
     assert r1.labels == ["alpha", "beta"]
@@ -218,12 +221,25 @@ def test_cli_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     salt.write_text("cli-salt\n", encoding="utf-8")
     monkeypatch.setenv("GRZYBOBRANIE_SPLIT_SALT_PATH", str(salt))
     out = tmp_path / "out"
+    sidecar = tmp_path / "dup.csv"
+    sidecar.write_text("path,sha256,dup_group,keep,reason\n", encoding="utf-8")
     code = main(
-        ["--manifest", str(manifest), "--ui-exclusions", str(ui), "--out", str(out)]
+        [
+            "--manifest",
+            str(manifest),
+            "--ui-exclusions",
+            str(ui),
+            "--dedup-sidecar",
+            str(sidecar),
+            "--out",
+            str(out),
+        ]
     )
     assert code == 0
     report = json.loads((out / "split_report.json").read_text(encoding="utf-8"))
     assert report["status"] == "OK"
+    assert report["dedup"]["source"].startswith("sidecar")
+    assert report["dedup_sidecar_sha256"]
     assert len(json.loads((out / "labels.json").read_text())["classes"]) == 67
     assert "cli-salt" not in (out / "split_report.json").read_text(encoding="utf-8")
 
@@ -273,3 +289,197 @@ def test_label_conflict_cluster_still_unions_remaining_photos() -> None:
     assert a["path"] not in by and b["path"] not in by
     assert by[a2["path"]]["group_key"] == by[b2["path"]]["group_key"]
     assert by[a2["path"]]["split"] == by[b2["path"]]["split"]
+
+
+# --- dedup sidecar (data agent, authoritative) --------------------------------------------
+
+
+def _side(
+    path: str, sha: str, group: str, keep: bool, reason: str = "diff_obs"
+) -> dict:
+    return {
+        "path": path,
+        "sha256": sha,
+        "dup_group": group,
+        "keep": keep,
+        "reason": reason,
+    }
+
+
+def _dup_pair() -> tuple[list[dict], list[dict]]:
+    """Two alpha observations (different authors) that share one photo; 2 images each."""
+    a0 = _row("alpha", 100, 0, author_key="inaturalist:alice", observation_id="inat:oa")
+    a1 = _row("alpha", 100, 1, author_key="inaturalist:alice", observation_id="inat:oa")
+    b0 = _row("alpha", 200, 0, author_key="inaturalist:bob", observation_id="inat:ob")
+    b1 = _row("alpha", 200, 1, author_key="inaturalist:bob", observation_id="inat:ob")
+    b0["sha256"] = a0["sha256"]
+    b0["original_sha256"] = a0["original_sha256"]
+    side = [
+        _side(a0["path"], a0["sha256"], "D1", True),
+        _side(b0["path"], b0["sha256"], "D1", False),
+    ]
+    return [a0, a1, b0, b1], side
+
+
+def test_load_dedup_sidecar(tmp_path: Path) -> None:
+    f = tmp_path / "d.csv"
+    f.write_text(
+        "path,sha256,dup_group,keep,reason\nimages/a.jpg,"
+        + "a" * 64
+        + ",D1,true,same_obs\n"
+        "images/b.jpg," + "a" * 64 + ",D1,false,same_obs\n",
+        encoding="utf-8",
+    )
+    rows = load_dedup_sidecar(f)
+    assert [r["keep"] for r in rows] == [True, False]
+    f.write_text("path,sha256,dup_group,keep,reason\nx," + "a" * 64 + ",D1,maybe,r\n")
+    with pytest.raises(ValueError, match="keep"):
+        load_dedup_sidecar(f)
+    f.write_text("path,sha256\n")
+    with pytest.raises(ValueError, match="missing columns"):
+        load_dedup_sidecar(f)
+
+
+def test_sidecar_is_authoritative_and_unions_before_dropping() -> None:
+    dups, side = _dup_pair()
+    res = prepare([*_base(), *dups], CLASSES, LIC, [], SALT, dedup_sidecar=side)
+    assert res.ok, res.report["failures"]
+    by = {r["path"]: r for r in res.rows}
+    a0, a1, b0, b1 = (d["path"] for d in dups)
+    assert a0 in by and b0 not in by  # keep=false dropped
+    # alice and bob share no author/observation, only the dropped copy: still ONE group
+    assert by[a1]["group_key"] == by[b1]["group_key"]
+    assert by[a1]["split"] == by[b1]["split"]
+    d = res.report["dedup"]
+    assert d["source"].startswith("sidecar")
+    assert d["training_pool"]["duplicate_clusters"] == 1
+    assert d["training_pool"]["dropped_duplicates"] == 1
+    assert d["training_pool"]["clusters_linking_distinct_observations"] == 1
+    assert d["training_pool"]["cross_check_own_dedup"]["identical"] is True
+
+
+def test_without_union_the_two_observations_would_be_separate_groups() -> None:
+    """Control: an empty sidecar and no own-cluster means distinct groups (sanity of the test)."""
+    dups, _ = _dup_pair()
+    for d in dups:
+        d["sha256"] = _h("distinct", d["path"])
+        d["original_sha256"] = _h("distinct-o", d["path"])
+    res = prepare([*_base(), *dups], CLASSES, LIC, [], SALT, dedup_sidecar=[])
+    assert res.ok
+    by = {r["path"]: r for r in res.rows}
+    assert by[dups[1]["path"]]["group_key"] != by[dups[3]["path"]]["group_key"]
+
+
+def test_sidecar_conflict_group_drops_both_rows() -> None:
+    base = _base()
+    x = _row("alpha", 300, 0, observation_id="inat:ox")
+    y = _row("beta", 301, 0, observation_id="inat:oy")
+    y["sha256"] = x["sha256"]
+    side = [
+        _side(x["path"], x["sha256"], "D9", False, "label_conflict"),
+        _side(y["path"], y["sha256"], "D9", False, "label_conflict"),
+    ]
+    res = prepare([*base, x, y], CLASSES, LIC, [], SALT, dedup_sidecar=side)
+    assert res.ok
+    paths = {r["path"] for r in res.rows}
+    assert x["path"] not in paths and y["path"] not in paths
+    t = res.report["dedup"]["training_pool"]
+    assert t["dropped_label_conflict_rows"] == 2
+    assert t["dropped_duplicates"] == 0
+    assert t["label_conflicts"][0]["species"] == ["alpha", "beta"]
+    assert t["cross_check_own_dedup"]["identical"] is True
+
+
+def test_sidecar_vs_own_differences_are_reported_not_fatal() -> None:
+    dups, _ = _dup_pair()
+    # sidecar knows nothing about the duplicate pair; an unrelated row is dropped instead
+    base = _base()
+    victim = base[0]
+    side = [
+        _side(victim["path"], victim["sha256"], "D1", False, "same_obs"),
+        _side(base[1]["path"], base[1]["sha256"], "D1", True, "same_obs"),
+    ]
+    res = prepare([*base, *dups], CLASSES, LIC, [], SALT, dedup_sidecar=side)
+    assert res.ok, res.report["failures"]
+    cc = res.report["dedup"]["training_pool"]["cross_check_own_dedup"]
+    assert cc["identical"] is False
+    assert cc["own_would_drop_but_sidecar_keeps"] == 1
+    assert cc["sidecar_drops_but_own_keeps"] == 1
+    assert cc["groups_only_in_own"] == 1 and cc["groups_only_in_sidecar"] == 1
+    paths = {r["path"] for r in res.rows}
+    assert victim["path"] not in paths  # sidecar wins
+    assert dups[2]["path"] in paths  # sidecar kept the duplicate
+    # ...but own clustering still keeps both observations in one group (no leakage)
+    by = {r["path"]: r for r in res.rows}
+    assert by[dups[1]["path"]]["group_key"] == by[dups[3]["path"]]["group_key"]
+
+
+@pytest.mark.parametrize(
+    ("mutate", "error"),
+    [
+        (lambda s, b: s[0].update(path="images/nope.jpg"), "path_not_in_manifest"),
+        (lambda s, b: s[0].update(sha256="0" * 64), "sha256_mismatch"),
+        (lambda s, b: s[1].update(keep=True), "group_with_multiple_keeps"),
+        (lambda s, b: s[0].update(keep=False), "group_without_keep"),
+        (
+            lambda s, b: [e.update(reason="label_conflict") for e in s],
+            "label_conflict_group_with_keep",
+        ),
+        (lambda s, b: s.append(dict(s[0])), "duplicate_path"),
+        (lambda s, b: s.pop(), "group_smaller_than_2"),
+    ],
+)
+def test_invalid_sidecar_fails(mutate, error: str) -> None:
+    dups, side = _dup_pair()
+    mutate(side, dups)
+    res = prepare([*_base(), *dups], CLASSES, LIC, [], SALT, dedup_sidecar=side)
+    assert res.status == "FAILED"
+    assert res.report["failures"][0]["step"] == "dedup_sidecar"
+    assert error in res.report["dedup"]["errors"]
+
+
+def test_sidecar_species_mismatch_without_conflict_reason_fails() -> None:
+    x = _row("alpha", 300, 0)
+    y = _row("beta", 301, 0)
+    y["sha256"] = x["sha256"]
+    side = [
+        _side(x["path"], x["sha256"], "D", True),
+        _side(y["path"], y["sha256"], "D", False),
+    ]
+    res = prepare([*_base(), x, y], CLASSES, LIC, [], SALT, dedup_sidecar=side)
+    assert res.status == "FAILED"
+    assert "species_mismatch_without_conflict_reason" in res.report["dedup"]["errors"]
+
+
+# --- licence_url refresh: missing URL => training-only -------------------------------------
+
+
+def test_empty_license_url_is_never_ui_allowed() -> None:
+    rows = _base()
+    victim = rows[0]  # CC BY, would be UI-allowed
+    victim["license_url"] = ""
+    res = prepare(rows, CLASSES, LIC, [], SALT)  # no iNaturalist assumption by default
+    assert res.ok
+    by = {r["path"]: r for r in res.rows}
+    assert by[victim["path"]]["license_url_missing"] is True
+    assert by[victim["path"]]["ui_allowed"] is False
+    assert by[victim["path"]]["license_spdx"] == "LicenseRef-CC-BY-unversioned"
+    assert by[rows[1]["path"]]["ui_allowed"] is True
+    m = res.report["license_url_missing"]
+    assert m["ui_excluded_by_rule"] == 1
+    assert m["paths"][0]["path"] == victim["path"]
+
+
+def test_inaturalist_assumption_is_off_by_default() -> None:
+    rows = _base()  # beta: CC BY-NC without URL, source inaturalist
+    off = prepare(rows, CLASSES, LIC, [], SALT)
+    on = prepare(rows, CLASSES, LIC, [], SALT, assume_inaturalist_cc40=True)
+    assert off.report["licenses"]["training_version_unknown"] == 90
+    assert (
+        off.report["license_assumptions"]["inaturalist_unversioned_cc_as_4.0"][
+            "enabled"
+        ]
+        is False
+    )
+    assert on.report["licenses"]["training_version_unknown"] == 0
+    assert on.report["licenses"]["training_version_assumed_inat_cc40"] == 90

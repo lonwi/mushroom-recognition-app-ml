@@ -18,7 +18,7 @@ Z 28.11.2026 (Wojciech):
 6. **Destylacja do modelu mobilnego** zostanie rozstrzygnięta **po baseline**.
 7. **`data/png_cache/{224,256}` usunięte** z README i z tej dokumentacji. Preprocessing P1 działa na zdekodowanym JPEG-u; cache PNG nie jest potrzebny. (Katalogi `.gitkeep` i wpis w `scripts/init_env.py` usunięte razem z implementacją `prepare_data`; w ich miejsce `data/shards/`.)
 8. **Kopie robocze danych** (HF, `data/`, shardy) są trzymane przez czas rozwoju modelu i **usuwane wraz z zamknięciem projektu** (art. 26³ ust. 3).
-9. **Przypięta rewizja HF:** `lonwi/grzybobranie-zdjecia` @ `faf75dca9cb5f012023003159f9351da9258f1ec` (290 789 zdjęć, zgodność z `SHA256SUMS`; 180 slugów treningowych + 91 tylko w ood-v1 = 271 unikalnych `species_slug`; `manifest_768.parquet`, 25 kolumn, bez `usage`).
+9. **Przypięta rewizja HF** (od repinu 28.11 wieczorem: `2168f572…`, zob. §8; poniżej stan z pierwszego pinu): `lonwi/grzybobranie-zdjecia` @ `faf75dca9cb5f012023003159f9351da9258f1ec` (290 789 zdjęć, zgodność z `SHA256SUMS`; 180 slugów treningowych + 91 tylko w ood-v1 = 271 unikalnych `species_slug`; `manifest_768.parquet`, 25 kolumn, bez `usage`).
 10. **Głowica K=67 zostaje** (28.11, 14:15 Europe/Warsaw). Lista klas: kolumna `class` w `configs/pokrycie-67.csv` (67 unikalnych slugów; plik używany w raporcie P0). Gatunki spoza listy to rezerwa: nie są klasami i na razie nie są materiałem OOD. `prepare_data` filtruje wyłącznie tą listą, **nigdy kolumną `set`**. Wykluczona rezerwa idzie do raportu.
 11. **Podzbiór UI:** oprócz ograniczenia licencyjnego (tylko CC0 / CC BY; NC, SA i pd-self wyłącznie treningowe) UI pomija 95 wierszy z `data/species-65-20261117/train_only_over_3.csv` (złączenie po `path`; `usage=train_only`, powód `over_3_per_observation`). To nie jest filtr treningowy. Plik nie jest jeszcze w repozytorium (gitignore `*.csv`) — trzeba go dodać z wyjątkiem, bez wymyślania wierszy.
 
@@ -98,7 +98,7 @@ Dla każdego gatunku i splitu: liczba **unikalnych obserwacji**, **unikalnych au
 3. Destylacja do modelu mobilnego — po baseline.
 4. `data/png_cache/{224,256}` usunięte z dokumentacji; trening idzie z JPEG + P1.
 5. Kopie robocze trzymane przez rozwój modelu, usuwane przy zamknięciu projektu (art. 26³ ust. 3).
-6. Rewizja HF przypięta: `faf75dca9cb5f012023003159f9351da9258f1ec`.
+6. Rewizja HF przypięta: `2168f5721927f1cf59a60c40e82b4c9cfd1ac38f` (metadane; poprzednio `faf75dca…`).
 7. Głowica K=67; lista w `configs/pokrycie-67.csv`; rezerwa poza listą; bez filtrowania po `set`.
 8. Podzbiór UI: CC0/CC BY oraz wykluczenie 95 wierszy `train_only_over_3.csv` (po `path`).
 
@@ -111,11 +111,11 @@ Nadal obowiązujące (nie były przedmiotem tej rundy, bez zmiany): cele 70/15/1
 - **Kontrola opt-out TDM:** agent danych jej nie wykonuje i nie ma kolumny `tdm_optout`. Kontrakt traktuje ten stan jako nieznany. Czy dodać sprawdzanie zastrzeżeń maszynowo odczytywalnych i kolumnę w manifeście?
 - **Maksymalny udział jednej składowej:** **Decyzja Wojciecha (28.11.2026, 16:56 Europe/Warsaw):** duże składowe tylko ostrzegają (progi 5% zdjęć / 25% obserwacji gatunku); twardego limitu nie ma. `cortinarius_orellanus` (jedna składowa ≈ 53,5% obserwacji) do sprawdzenia po baseline.
 - **Próg bramki wydania high_stakes:** nadal TBD po pierwszym baseline (bramka do tego czasu zamknięta).
-- **Tablica normalizacji 28 surowych etykiet licencji:** w `configs/license_map_v1.json`. `license_url` nie zawsze jest obecny (ok. 2600 wierszy w rewizji faf75dca). **Odpowiedź agenta danych (28.11):** dla `source=inaturalist` etykiety CC-BY / CC-BY-NC / CC-BY-SA bez wersji przyjmujemy jako **4.0** i odnotowujemy to w raporcie; z pozostałych źródeł zostaje `LicenseRef-*-unversioned`. Odświeżenie metadanych na HF czeka na decyzję Wojciecha.
+- **Tablica normalizacji 28 surowych etykiet licencji:** w `configs/license_map_v1.json`. `license_url` nie zawsze jest obecny (ok. 2600 wierszy w rewizji faf75dca). **Odpowiedź agenta danych (28.11):** dla `source=inaturalist` etykiety CC-BY / CC-BY-NC / CC-BY-SA bez wersji przyjmujemy jako **4.0** i odnotowujemy to w raporcie; z pozostałych źródeł zostaje `LicenseRef-*-unversioned`. Odświeżenie metadanych na HF zostało wykonane (rewizja `2168f572…`); założenie jest od tego czasu wyłączone, zob. §8.
 
 **Dla agenta danych:**
 
-- Rewizja `faf75dca9cb5f012023003159f9351da9258f1ec` jest przypięta w kontrakcie.
+- Rewizja `2168f5721927f1cf59a60c40e82b4c9cfd1ac38f` jest przypięta w kontrakcie (repin z `faf75dca…`, 28.11 wieczorem).
 - **Znane ryzyko ICC:** gdy konwersja do sRGB się nie powiedzie, piksele zostają bez konwersji i nie ma flagi. Czy warto dodać flagę w późniejszej rewizji manifestu?
 - Plik `data/species-65-20261117/train_only_over_3.csv` (95 wierszy) jest czytany z przypiętej rewizji HF (decyzja 28.11), nie z gita.
 
@@ -131,5 +131,12 @@ Nadal obowiązujące (nie były przedmiotem tej rundy, bez zmiany): cele 70/15/1
 - Duże składowe tylko ostrzegają; `cortinarius_orellanus` do sprawdzenia po baseline.
 - Dokładne duplikaty: przed odrzuceniem kopii składowe są łączone przez klaster (wspólne zdjęcie = jedna grupa podziału), żeby nie było wycieku między obserwacjami. Powtórzenia sha256/original_sha256 w starych setach to luki deduplikacji (agent danych, 28.11).
 - Konflikt etykiet: jedyny znany przypadek w faf75dca to `boletus_pinophilus/567847444` (`inat:314398340`) vs `boletus_reticulatus/567846205` (`inat:314398341`). Odrzucenie obu jest poprawne.
-- Dla `source=inaturalist` etykiety CC-BY / CC-BY-NC / CC-BY-SA bez wersji i bez użytecznego `license_url` są traktowane jako 4.0 (założenie w raporcie). Inne źródła: `LicenseRef-*-unversioned`.
+- Dla `source=inaturalist` etykiety CC-BY / CC-BY-NC / CC-BY-SA bez wersji i bez użytecznego `license_url` są traktowane jako 4.0 (założenie w raporcie). Inne źródła: `LicenseRef-*-unversioned`. (Od repinu na `2168f572…` założenie jest wyłączone w `configs/data.json`, zob. §8.)
+
+## 8. Repin na `2168f572…` (28.11.2026, wieczór)
+
+- Nowa rewizja to commit **tylko z metadanymi** (rodzic `faf75dca…`, zdjęcia bez zmian): `license_url` uzupełnione w 2596 wierszach, 4 wiersze nadal puste (wyłącznie treningowe, nigdy w UI) oraz plik `data/dedup/duplicates_20261128.csv` (254 grupy, 510 wierszy, 257 × `keep=false`).
+- Plik duplikatów jest **rozstrzygającym** źródłem deduplikacji; `prepare_data` łączy składowe podziału przez `dup_group` **przed** usunięciem wierszy `keep=false` i porównuje plik z własną deduplikacją (różnice tylko w raporcie).
+- Założenie „iNaturalist bez wersji = 4.0” jest teraz wyłączone w konfiguracji (`assume_inaturalist_cc40: false`); kod je zachowuje jako opcję.
+- Pusty `license_url` = brak `ui_allowed`, niezależnie od licencji.
 

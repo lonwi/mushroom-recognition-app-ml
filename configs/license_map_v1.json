@@ -7,7 +7,7 @@
     "Version and jurisdiction come from license_url when it is a creativecommons.org URL; otherwise from the label. A conflict between label and URL fails.",
     "Unversioned CC labels without a usable URL map to LicenseRef-<family>-unversioned and are reported as license_version_unknown.",
     "Ported CC licences that are not on the SPDX list map to LicenseRef-<family>-<version>-<JUR>.",
-    "Unversioned CC-BY / CC-BY-NC / CC-BY-SA with source=inaturalist and no usable license_url are assumed to be version 4.0 in code (recorded in the report); this is not a change of the label table itself."
+    "Optional (configs/data.json: assume_inaturalist_cc40, disabled for the 2168f572 pin): unversioned CC-BY / CC-BY-NC / CC-BY-SA with source=inaturalist and no usable license_url are assumed to be version 4.0 and recorded in the report. The label set is unchanged at 2168f572 (28 labels); only license_url was refreshed."
   ],
   "families": {
     "CC0": {
