@@ -114,17 +114,19 @@ Plik nie jest kopiowany do gita: `prepare_data` czyta go z przypiętej rewizji H
 
 ## 6. `pack_shards` (ML, po `prepare_data`)
 
-Wejście: `splits.json`, `labels.json`, lokalna kopia datasetu (pliki wskazywane kolumną `path`). Wyjście: shardy WebDataset w `data/shards/{train,val,test}/` na **ext4** (nie `/mnt/c`).
+Uruchomienie: `python -m grzybobranie_ml.pack_shards [--seed N] [--train-shard-mib 512] [--eval-shard-mib 128] [--overwrite]`.
 
-- **Bajty zdjęć bez zmian:** wpis `.jpg` to dokładnie plik z datasetu (weryfikacja `sha256` przed zapisem).
-- **Klucz próbki:** `__key__ = original_sha256` (64 znaki hex, bez kropek).
+Wejście: `data/splits/split_manifest.parquet` (wiersze `train`/`val`/`test`; wiersze `ood` są pomijane i tylko liczone w indeksie), `data/splits/labels.json` (lista klas, **alfabetycznie po `species_slug`, zamrożona**, sprawdzana przy starcie) oraz lokalna kopia datasetu w `data/hf_raw/<rewizja>/` (pliki wskazywane kolumną `path`). Gdy obok leży `split_report.json`, jego `status` musi być `OK`, a `hf_revision` musi zgadzać się z `configs/data.json`. Wyjście: shardy WebDataset w `data/shards/{train,val,test}/` na **ext4**; ścieżka wyjściowa pod `/mnt/*` jest odrzucana.
+
+- **Bajty zdjęć bez zmian:** wpis `.jpg` to dokładnie plik z datasetu, bez rekompresji. **Przed zapisem** liczony jest `sha256` bajtów i porównywany z manifestem; brakujący plik albo niezgodny skrót = `FAILED` (kod 2) i **nic nie jest publikowane** (praca idzie do katalogu tymczasowego `.staging`, przenoszonego na miejsce dopiero po sukcesie).
+- **Klucz próbki:** `__key__ = original_sha256` (64 znaki hex, bez kropek); powtórzony klucz = `FAILED`.
 - **Pliki próbki:**
+  - `<key>.cls` indeks klasy jako ASCII (np. `17`, bez nowej linii), zgodny z pozycją w `labels.json`; niezgodność `class_index` z manifestu = `FAILED`,
   - `<key>.jpg` bajty JPEG,
-  - `<key>.json` UTF-8: `species_slug`, `observation_id` (oryginalna wartość, także pusta), `license` (surowa i znormalizowana), `sha256`, `original_sha256` (celowo **bez** `author_key` i **bez** tokenu zapasowego grupowania),
-  - `<key>.cls` indeks klasy jako ASCII (np. `17`). Indeks wynika z **kolejności etykiet głowicy modelu**, czyli z `labels.json` (domyślnie sortowanie alfabetyczne po slugu spośród klas w głowicy). Ta sama lista trafia do `model-manifest.json` jako `classes`.
+  - `<key>.json` UTF-8 (klucze posortowane, zwarty zapis): `species_slug`, `class_index`, `set`, `observation_id` (oryginalna wartość, także pusta), `license` (`{"raw": ..., "spdx": ...}`), `sha256`, `original_sha256`. **Celowo bez `author_key`** (dane osobowe autorów nie trafiają do shardów) i **bez tokenu zapasowego grupowania**.
 - **Osobne zbiory:** `train-%06d.tar`, `val-%06d.tar`, `test-%06d.tar`. Shard train ≈ **0,5 GB** (zamykany po przekroczeniu 512 MiB), shardy val i test mniejsze (cel ≈ 128 MiB).
-- **Deterministyczna kolejność:** klucze sortowane po `original_sha256`, następnie tasowane przez `random.Random(seed)` z jawnym `seed` zapisanym w `shards.json`. Wpisy w tarze mają stałe metadane (`mtime=0`, `uid=gid=0`, stała kolejność `.cls`, `.jpg`, `.json`), więc **te same dane + ten sam seed = te same bajty shardów**.
-- **Indeks:** `shards.json` (nazwy, liczba próbek, rozmiar, SHA256 każdego sharda, seed, rewizja HF, SHA256 manifestu) oraz `SHA256SUMS`.
+- **Deterministyczna kolejność i bajty:** w każdym splicie klucze są sortowane po `original_sha256`, a następnie tasowane przez `random.Random(f"{seed}:{split}")`. **Seed jest jawną stałą** (domyślnie `20261128`, parametr `--seed`) zapisaną w `shards.json`; **nie jest** wyprowadzany z tajnej soli podziału (bajty shardów nie zależą od sekretu i każdy odtworzy je z tych samych danych). Tasowanie przy czytaniu (bufor w loaderze) jest nadal zalecane. Nagłówki tara są stałe (USTAR, `mtime=0`, `uid=gid=0`, `mode=0644`, puste `uname`/`gname`, stała kolejność `.cls`, `.jpg`, `.json`), więc **te same dane + ten sam seed = te same bajty shardów**.
+- **Indeks:** `shards.json` (rewizja HF i repo, SHA256 manifestu podziału i `labels.json`, seed, odcisk soli z raportu podziału, lista etykiet; dla każdego sharda: nazwa, split, liczba próbek, rozmiar w bajtach, SHA256, liczności klas jako lista zgodna z kolejnością etykiet; sumy na split) oraz `SHA256SUMS` (shardy i `shards.json`). Indeks nie zawiera znaczników czasu (powtarzalność).
 
 ## 7. Minimalna liczba zdjęć na gatunek: progi 55 / 40
 
