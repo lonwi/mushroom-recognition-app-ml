@@ -21,6 +21,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Torch is installed from the CUDA 13.2 index (docs/prompty.md P0), e.g.
+# pip install torch torchvision --index-url https://download.pytorch.org/whl/cu132
+train = [
+    "torch>=2.15.0",
+    "torchvision>=0.29.0",
+]
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.6.0",

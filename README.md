@@ -120,14 +120,14 @@ hf auth whoami
 
 ## 4. Roadmap (P0–P9) & Planned CLI
 
-All Python entry points use the package layout `python -m grzybobranie_ml.<module>` from the repo virtualenv (`.venv`). Apart from `prepare_data` and `pack_shards`, these modules are **not implemented in v0.1.0**; the commands below are the target interface.
+All Python entry points use the package layout `python -m grzybobranie_ml.<module>` from the repo virtualenv (`.venv`). Apart from `prepare_data`, `pack_shards`, `train` and `evaluate` (baseline), these modules are **not implemented in v0.1.0**; the commands below are the target interface.
 
 | Stage | Status | Purpose |
 |---|---|---|
 | **P0** Environment bootstrap & inventory | **Partial** | Working directories, split salt, and GPU/filesystem checks exist (`scripts/init_env.py`). A written inventory, package modules, configs, and schemas are still planned. |
 | **P1** Data audit & leak-free split | **Partial** (`prepare_data` implemented) | Ingest HF `manifest_768.parquet` + optional `data/local_drop/`, enforce the license filter, drop OOD IDs, HMAC-salted connected-component split (70/15/15). |
 | **P2** Architecture candidates | **Planned** | Select 2–3 `timm` backbones with allowed licenses, for input sizes 224 and 256. |
-| **P3** Training & fine-tuning | **Planned** | Frozen head, then full fine-tuning; checkpoints under `artifacts/checkpoints/`. |
+| **P3** Training & fine-tuning | **Partial** (baseline `train` + `evaluate`) | Frozen head, then full fine-tuning on the WebDataset shards; runs under `runs/<run_id>/` (gitignored). See `docs/decisions/2026-12-05-train-baseline.md`. |
 | **P4** Temperature scaling & ECE | **Planned** | Fit $T$ and report ECE on `.tflite` logits. |
 | **P5** Energy OOD gate & fusion | **Planned** | Calibrate `energyThreshold`, `minTop1Prob`, and 1–3 photo fusion on `data/ood-v1/`. |
 | **P6** LiteRT export & quantization | **Planned** | Export `.tflite` (fp16 / int8) under `artifacts/exports/`. |
@@ -135,7 +135,7 @@ All Python entry points use the package layout `python -m grzybobranie_ml.<modul
 | **P8** Ship gates & model card | **Planned** | Fail-closed acceptance gates and `docs/model-card.md`. |
 | **P9** Manifest release | **Planned** | Validate and publish `model-manifest.json` to `HF_MODEL_REPO`. |
 
-Planned commands (only `prepare_data` and `pack_shards` run today; the other modules are missing):
+Planned commands (only `prepare_data`, `pack_shards`, `train` and `evaluate` run today; the other modules are missing):
 
 ```bash
 python -m grzybobranie_ml.local_drop \
@@ -146,6 +146,11 @@ python -m grzybobranie_ml.local_drop \
 python -m grzybobranie_ml.prepare_data          # implemented; see DATA_CONTRACT.md §5
 python -m grzybobranie_ml.pack_shards           # implemented; see DATA_CONTRACT.md §6
 
+python -m grzybobranie_ml.train --run-id baseline-effv2s-01     # implemented; configs/train_baseline.json
+python -m grzybobranie_ml.train --run-id baseline-effv2s-01     # same command resumes from runs/<id>/checkpoints/last.pt
+python -m grzybobranie_ml.evaluate --run runs/baseline-effv2s-01 # val; add --splits val,test for the final report
+
+# planned (mobile candidate / distillation after the baseline):
 python -m grzybobranie_ml.train \
   --model mobilenetv4_conv_small.e2400_r224_in1k \
   --input-size 224
@@ -166,7 +171,7 @@ python -m grzybobranie_ml.ship_gates \
 python -m grzybobranie_ml.manifest
 ```
 
-Unit tests (none collected in v0.1.0):
+Unit tests:
 
 ```bash
 pytest
