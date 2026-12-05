@@ -61,7 +61,9 @@ Sprzęt: RTX 5070 Laptop (8 GB, sm_120), WSL2 Ubuntu, 16 wątków CPU, 26 GB RAM
 
 Pierwszy smoke z 8 workerami i wolniejszą wersją filtra dawał ≈ 140–150 obrazów/s; obecna wersja filtra jest ≈ 2× szybsza.
 
-**Plan pełnego przebiegu:** 30 epok (1 z zamrożonym backbone + 29 pełnego fine-tuningu), batch 64, bez akumulacji. **Szacunek** (z pomiaru wyżej, do weryfikacji w logu): epoka ≈ 60 602 / ≈ 270 obr./s ≈ 3,7 min + walidacja dwóch wariantów (surowe + EMA, float32) ≈ 2–3 min → ≈ 6–7 min na epokę, **≈ 3–3,5 h** całość, wyraźnie poniżej limitu 12 h. Większy batch nie przyspieszy treningu (ogranicza CPU).
+**Plan pełnego przebiegu:** 30 epok (1 z zamrożonym backbone + 29 pełnego fine-tuningu), batch 64, bez akumulacji. **Szacunek** (z pomiaru wyżej, do weryfikacji w logu): epoka ≈ 60 602 / ≈ 250 obr./s ≈ 4 min + walidacja dwóch wariantów (surowe + EMA) zmierzona w pełnym przebiegu: 233 s → ≈ 8 min na epokę, **≈ 4 h** całość, wyraźnie poniżej limitu 12 h. Pole `eta_run_h` w logu liczy tylko kroki treningu (bez walidacji).
+
+Pełny przebieg `runs/baseline-effv2s-224-01` (start 05.12.2026 21:35 Europe/Warsaw): po epoce 0 (sama głowica) val top-1 0,652 / macro F1 0,610 (wagi surowe), epoka 1 (pełny fine-tuning) ≈ 245 obr./s, VRAM 5,02 GB. Większy batch nie przyspieszy treningu (ogranicza CPU).
 
 ## 8. Otwarte punkty (do decyzji Wojciecha)
 
