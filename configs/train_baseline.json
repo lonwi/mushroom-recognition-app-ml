@@ -1,0 +1,63 @@
+{
+  "schema": "train_baseline.v1",
+  "_comment": "GM-4 baseline. Description of every choice: docs/decisions/2026-12-05-train-baseline.md. Alternative backbone: --set model.name=\"convnext_tiny.fb_in22k_ft_in1k\" (Apache-2.0).",
+  "data": {
+    "shards_dir": "data/shards",
+    "labels": "data/splits/labels.json",
+    "num_classes": 67,
+    "image_size": 224,
+    "num_workers": 14,
+    "shuffle_buffer": 1000
+  },
+  "model": {
+    "name": "tf_efficientnetv2_s.in21k_ft_in1k",
+    "pretrained": true,
+    "drop_rate": 0.2,
+    "drop_path_rate": 0.1,
+    "grad_checkpointing": false,
+    "normalization": "p1_baseline"
+  },
+  "optim": {
+    "lr": 0.0003,
+    "head_lr_mult": 5.0,
+    "weight_decay": 0.05,
+    "warmup_epochs": 1.0,
+    "min_lr_ratio": 0.01,
+    "grad_clip": 1.0
+  },
+  "train": {
+    "epochs": 30,
+    "batch_size": 64,
+    "grad_accum": 1,
+    "amp": "bf16",
+    "label_smoothing": 0.1,
+    "freeze_backbone_epochs": 1,
+    "seed": 20261205,
+    "ckpt_every_steps": 300,
+    "log_every_steps": 50
+  },
+  "imbalance": {
+    "strategy": "loss_weights",
+    "power": 0.5
+  },
+  "augment": {
+    "crop_scale": [0.35, 1.0],
+    "crop_ratio": [0.75, 1.3333333],
+    "hflip": 0.5,
+    "brightness": 0.2,
+    "contrast": 0.2,
+    "saturation": 0.15,
+    "blur_p": 0.1
+  },
+  "ema": {
+    "enabled": true,
+    "decay": 0.9998
+  },
+  "eval": {
+    "final_eval": true,
+    "ece_bins": 15
+  },
+  "logging": {
+    "trackio": true
+  }
+}
