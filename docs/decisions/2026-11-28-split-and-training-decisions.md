@@ -141,3 +141,9 @@ Nadal obowiązujące (nie były przedmiotem tej rundy, bez zmiany): cele 70/15/1
 - Założenie „iNaturalist bez wersji = 4.0” jest teraz wyłączone w konfiguracji (`assume_inaturalist_cc40: false`); kod je zachowuje jako opcję.
 - Pusty `license_url` = brak `ui_allowed`, niezależnie od licencji.
 
+## 9. Repin na `bf2b19c4…` (13.12.2026)
+
+- Nowa rewizja `bf2b19c4f44ac62cd8ccfd0172665c217a6ac420` (rodzic `2168f572…`) to commit **tylko z metadanymi**: 3 poprawki licencji (citrina 746650342 i bovinus 746649347 → CC BY, felleus 235526156 → CC0) oraz 1994 wiersze `geastrum_triplex` z nazwą `Geastrum michelianum` (slug i ścieżki bez zmian). `morchella_esculenta/32360241` nadal bez `license_url` (wyłącznie trening).
+- Weryfikacja: sha256 `manifest_768.parquet` = `f4ad0b3c8a949b69cc16f4aef49d5a24e52ee7f8cfd06dc85215a2d98ae30242`, `manifest_768.csv` = `8f5eb136b7b4903aaa5abc3bbef4f2e2420e6d5517119ffd26139338a0d1b4d3`.
+- `prepare_data` na nowej rewizji: **przypisanie train/val/test identyczne dla każdego z 91 449 wierszy** (odcisk soli `88dcce3d0285`), `labels.json` bajt w bajt taki sam (K = 67). W manifeście splitu zmieniły się tylko pola licencji 3 wierszy (`ui_allowed` = true) i liczniki licencji w raporcie.
+- `pack_shards` przepakowany (te same liczby: train 60 602, val 13 082, test 13 314); bajtowo zmieniły się tylko 3 shardy (metadane licencji w `.json` próbek): `train-000001`, `train-000011`, `val-000010`. Poprzednie shardy i split: `data/shards_2168f572/`, `data/splits_2168f572/` (lokalnie, poza gitem).

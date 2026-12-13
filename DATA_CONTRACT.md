@@ -3,7 +3,7 @@
 > **Status:** szkic 1.0.2-draft z 2026-11-28, po przypięciu rewizji HF i decyzji o głowicy K=67 (wersja pakietu `grzybobranie-ml` pozostaje v0.1.0).
 > **Strony:** agent danych (właściciel prywatnego datasetu HF `lonwi/grzybobranie-zdjecia`) i pipeline ML z tego repozytorium.
 > **Przepis zdjęć:** `jpeg_q85_max768_v1` (`encode()` w `hf-768/scripts/common.py` po stronie danych).
-> **Przypięta rewizja:** `lonwi/grzybobranie-zdjecia` @ `2168f5721927f1cf59a60c40e82b4c9cfd1ac38f` (commit metadanych, rodzic `faf75dca…`; zdjęcia bez zmian).
+> **Przypięta rewizja:** `lonwi/grzybobranie-zdjecia` @ `bf2b19c4f44ac62cd8ccfd0172665c217a6ac420` (commit metadanych, rodzic `2168f572…`; zdjęcia bez zmian).
 > **Uwaga prawna:** sekcja 8 opisuje decyzje projektowe i nie jest poradą prawną. Przed zmianą modelu użycia (np. komercjalizacja) trzeba ją przeglądnąć z prawnikiem.
 
 Reguły ogólne projektu (progi OOD, zakazane źródła, backbone'y) są w `README.md`, `AGENTS.md` i `docs/soul.md`. Ten plik opisuje wyłącznie **granicę danych**: co dostarcza agent danych i co z tym robi ML.
@@ -63,7 +63,9 @@ Wymagania i wyjątki:
 
 ## 4. Przypięta rewizja HF
 
-**Przypięta rewizja (28.11.2026, repin 19:00 Europe/Warsaw):** `lonwi/grzybobranie-zdjecia` @ `2168f5721927f1cf59a60c40e82b4c9cfd1ac38f`.
+**Przypięta rewizja (13.12.2026, repin):** `lonwi/grzybobranie-zdjecia` @ `bf2b19c4f44ac62cd8ccfd0172665c217a6ac420` (poprzednio `2168f572…` od 28.11.2026 19:00, wcześniej `faf75dca…`).
+
+**Repin 13.12.2026 (`2168f572…` → `bf2b19c4…`), commit wyłącznie metadanych:** 1997 zmienionych wierszy z 290 789; zdjęcia oraz kolumny `sha256` i `original_sha256` bez zmian. (a) Trzy poprawki licencji (wcześniej pusty `license_url` i `CC BY-NC`): `images/amanita_citrina/746650342.jpg` i `images/suillus_bovinus/746649347.jpg` → `CC BY` (4.0), `images/tylopilus_felleus/235526156.jpg` → `CC0`; `images/morchella_esculenta/32360241.jpg` nadal bez `license_url` (wyłącznie trening). (b) 1994 wiersze `geastrum_triplex`: kolumna `species` = `Geastrum michelianum` (wcześniej `Geastrum triplex`); `species_slug` i ścieżki bez zmian. Plik duplikatów i lista wyłączeń UI bez zmian (te same sha256). Weryfikacja: `manifest_768.parquet` sha256 `f4ad0b3c…0242`, `manifest_768.csv` sha256 `8f5eb136…b4d3`; podział train/val/test identyczny co do obrazu (odcisk soli `88dcce3d0285`), K = 67 bez zmian; shardy przepakowane (zmieniły się tylko 3 shardy z metadanymi licencji).
 
 Poprzednia rewizja `faf75dca9cb5f012023003159f9351da9258f1ec` jest wycofana. Nowy commit jest **wyłącznie metadanymi**: zdjęcia, schemat manifestu (25 kolumn) i kolejność wierszy są bez zmian; zmieniła się tylko kolumna `license_url` oraz doszedł plik pomocniczy z duplikatami (poniżej).
 
@@ -108,7 +110,7 @@ Uruchomienie: `python -m grzybobranie_ml.prepare_data` (opcjonalnie `--fetch`, a
 
 - wykluczone są wiersze z `data/species-65-20261117/train_only_over_3.csv` **z tej samej przypiętej rewizji HF** (**95 wierszy**, złączenie po `path`, wszystkie 95 pasują do manifestu; `usage=train_only`, powód `over_3_per_observation`). W manifeście nie ma kolumny `usage`, więc źródłem tej listy jest wyłącznie ten CSV.
 - dodatkowo, z mocy licencji, UI pokazuje tylko **CC0 / CC BY**; NC, SA, public-domain i pd-self są wyłącznie treningowe (sekcja 8),
-- wiersze z **pustym `license_url`** nigdy nie trafiają do UI (w rewizji `2168f572…` to 4 wiersze, wszystkie zapisane jako `CC BY-NC`, więc i tak poza UI z mocy licencji; reguła obowiązuje ogólnie).
+- wiersze z **pustym `license_url`** nigdy nie trafiają do UI (w rewizji `bf2b19c4…` to 1 wiersz, `morchella_esculenta/32360241`, zapisany jako `CC BY-NC`, więc i tak poza UI z mocy licencji; w `2168f572…` były 4 wiersze; reguła obowiązuje ogólnie).
 
 Plik nie jest kopiowany do gita: `prepare_data` czyta go z przypiętej rewizji HF (ścieżka w `configs/data.json` → `ui_exclusions`), a jego SHA-256 trafia do raportu.
 
@@ -143,7 +145,7 @@ Gatunek poniżej progu (liczonego łącznie po filtrach) trafia do `uncoveredSpe
 **Decyzja właściciela (Wojciech Bubółka, 28.11.2026):** aplikacja jest **niekomercyjna**.
 
 - Zdjęcia z licencją **BY-NC** są używane do trenowania na podstawie **wyjątku o eksploracji tekstów i danych (TDM)**: art. 26³ ustawy o prawie autorskim i prawach pokrewnych (wdrożenie art. 4 dyrektywy 2019/790 o prawie autorskim na jednolitym rynku cyfrowym), **o ile uprawniony nie dokonał zastrzeżenia w formacie przeznaczonym do odczytu maszynowego** (art. 26³ ust. 2). Licencja NC jest ponadto spójna z niekomercyjnym charakterem aplikacji (do potwierdzenia w przeglądzie prawnym).
-- **Cztery wiersze bez `license_url`** (rewizja `2168f572…`): `images/amanita_citrina/746650342.jpg`, `images/morchella_esculenta/32360241.jpg`, `images/suillus_bovinus/746649347.jpg`, `images/tylopilus_felleus/235526156.jpg` (wszystkie `set=v3-20261108`, zapisane jako `CC BY-NC`). Agent danych: w źródle widać dziś luźniejszą licencję, niż zapisano. **Postępowanie:** wiersze są **wyłącznie treningowe**, nigdy w UI, SPDX `LicenseRef-CC-BY-NC-unversioned` z flagą `license_version_unknown` (bez założenia „4.0”). Zmiana klasyfikacji wymaga decyzji Wojciecha i odświeżenia metadanych.
+- **Cztery wiersze bez `license_url`** (rewizja `2168f572…`; od `bf2b19c4…` trzy z nich mają już licencję: citrina i bovinus `CC BY`, felleus `CC0`, zostaje tylko morchella): `images/amanita_citrina/746650342.jpg`, `images/morchella_esculenta/32360241.jpg`, `images/suillus_bovinus/746649347.jpg`, `images/tylopilus_felleus/235526156.jpg` (wszystkie `set=v3-20261108`, zapisane jako `CC BY-NC`). Agent danych: w źródle widać dziś luźniejszą licencję, niż zapisano. **Postępowanie:** wiersze są **wyłącznie treningowe**, nigdy w UI, SPDX `LicenseRef-CC-BY-NC-unversioned` z flagą `license_version_unknown` (bez założenia „4.0”). Zmiana klasyfikacji wymaga decyzji Wojciecha i odświeżenia metadanych.
 - **Kontrola opt-out TDM nie jest dziś wykonywana** i w manifeście nie ma kolumny `tdm_optout`. Brak zastrzeżenia traktuje się jako **nieznany**, nie jako potwierdzony brak opt-out. Dodanie sprawdzania i kolumny wymaga osobnej decyzji Wojciecha (pytanie otwarte).
 - **Powierzchnia aplikacji:** UI pokazuje wyłącznie zdjęcia **CC0 / CC BY**, i dodatkowo **pomija** 95 wierszy z `data/species-65-20261117/train_only_over_3.csv` (złączenie po `path`; sekcja 5.1). Licencje **NC, SA, public-domain i pd-self są wyłącznie treningowe** — te zdjęcia nie trafiają do Atlasu ani innych widoków użytkownika.
 - **Prywatność i brak redystrybucji:** dataset HF `lonwi/grzybobranie-zdjecia` pozostaje **prywatny**, shardy i kopie robocze nie opuszczają maszyny treningowej i prywatnego HF, zdjęcia nie są publikowane ani udostępniane osobom trzecim. Wytrenowany model nie zawiera zdjęć. Atrybucja (autor, licencja, źródło) pozostaje w manifeście.

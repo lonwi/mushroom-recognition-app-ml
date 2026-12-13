@@ -134,6 +134,15 @@ def validate_config(cfg: dict[str, Any]) -> dict[str, Any]:
             raise ConfigError(f"train.{key} must be >= 1")
     if not 0 <= float(cfg["train"]["label_smoothing"]) <= 0.1:
         raise ConfigError("train.label_smoothing must be in [0, 0.1] (P3)")
+    aug = cfg["augment"]  # optional keys: rotate_deg, rotate_p, jpeg_p, jpeg_quality
+    for key in ("rotate_p", "jpeg_p"):
+        if not 0 <= float(aug.get(key, 0.0)) <= 1:
+            raise ConfigError(f"augment.{key} must be in [0, 1]")
+    if not 0 <= float(aug.get("rotate_deg", 0.0)) <= 45:
+        raise ConfigError("augment.rotate_deg must be in [0, 45]")
+    jq = aug.get("jpeg_quality", (40, 95))
+    if len(jq) != 2 or not 1 <= int(jq[0]) <= int(jq[1]) <= 100:
+        raise ConfigError("augment.jpeg_quality must be [low, high] within 1..100")
     if cfg["train"]["freeze_backbone_epochs"] >= cfg["train"]["epochs"]:
         raise ConfigError("train.freeze_backbone_epochs must be < train.epochs")
     return cfg
@@ -478,6 +487,10 @@ def train(
         contrast=float(acfg["contrast"]),
         saturation=float(acfg["saturation"]),
         blur_p=float(acfg["blur_p"]),
+        rotate_deg=float(acfg.get("rotate_deg", 0.0)),
+        rotate_p=float(acfg.get("rotate_p", 0.0)),
+        jpeg_p=float(acfg.get("jpeg_p", 0.0)),
+        jpeg_quality=tuple(int(q) for q in acfg.get("jpeg_quality", (40, 95))),
     )
     eval_tf = td.EvalTransform(
         size=size, mean=norm["mean"], std=norm["std"], float32=True
