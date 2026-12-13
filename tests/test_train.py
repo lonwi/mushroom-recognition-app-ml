@@ -232,6 +232,107 @@ def test_train_augment_output() -> None:
     )
 
 
+def test_shipped_256_config_is_valid_and_only_differs_as_documented() -> None:
+    base = tr.load_config(REPO / "configs/train_baseline.json")
+    cfg = tr.load_config(REPO / "configs/train_effv2s_256.json")
+    assert cfg["data"]["image_size"] == 256 and cfg["data"]["num_classes"] == 67
+    assert cfg["logging"]["trackio"] is False
+    aug = cfg["augment"]
+    assert aug["rotate_deg"] == 20.0 and aug["rotate_p"] == 0.5
+    assert aug["jpeg_p"] == 0.4 and list(aug["jpeg_quality"]) == [40, 95]
+
+    def strip(c: dict) -> dict:
+        c = json.loads(json.dumps(c))
+        c.pop("_comment", None)
+        c["data"].pop("image_size")
+        c["logging"].pop("trackio")
+        for k in ("rotate_deg", "rotate_p", "jpeg_p", "jpeg_quality"):
+            c["augment"].pop(k, None)
+        return c
+
+    assert strip(cfg) == strip(base)
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        "augment.rotate_p=1.5",
+        "augment.jpeg_p=-0.1",
+        "augment.rotate_deg=90",
+        "augment.jpeg_quality=[95,40]",
+        "augment.jpeg_quality=[0,50]",
+    ],
+)
+def test_invalid_aug_config_rejected(override: str) -> None:
+    cfg = json.loads((REPO / "configs/train_effv2s_256.json").read_text("utf-8"))
+    with pytest.raises(tr.ConfigError):
+        tr.validate_config(tr.apply_overrides(cfg, [override]))
+
+
+def _plain_aug(**kw: object) -> td.TrainAugment:
+    return td.TrainAugment(
+        size=48,
+        crop_scale=(1.0, 1.0),
+        crop_ratio=(1.0, 1.0),
+        hflip=0.0,
+        brightness=0.0,
+        contrast=0.0,
+        saturation=0.0,
+        blur_p=0.0,
+        **kw,  # type: ignore[arg-type]
+    )
+
+
+def test_new_augs_off_by_default_keep_baseline_stream() -> None:
+    img = Image.fromarray(
+        np.random.default_rng(1).integers(0, 255, (60, 80, 3), np.uint8)
+    )
+    a = td.TrainAugment(size=32)(img, random.Random(5))
+    b = td.TrainAugment(size=32, rotate_deg=20.0, jpeg_quality=(40, 95))(
+        img, random.Random(5)
+    )  # probabilities still 0 -> identical output and RNG consumption
+    assert torch.equal(a, b)
+
+
+def test_rotation_has_no_black_corners_and_changes_pixels() -> None:
+    flat = Image.new("RGB", (90, 60), (200, 180, 40))
+    out = _plain_aug(rotate_deg=20.0, rotate_p=1.0)(flat, random.Random(3))
+    assert torch.allclose(out, out[:, :1, :1].expand_as(out), atol=1e-4)  # reflect fill
+    grad = Image.fromarray(
+        np.tile(np.arange(80, dtype=np.uint8) * 3, (60, 1))[..., None].repeat(3, 2)
+    )
+    rot = _plain_aug(rotate_deg=20.0, rotate_p=1.0)(grad, random.Random(3))
+    ref = _plain_aug()(grad, random.Random(3))
+    assert rot.shape == ref.shape == (3, 48, 48) and not torch.equal(rot, ref)
+
+
+def test_rotation_angle_bounded() -> None:
+    aug = _plain_aug(rotate_deg=10.0, rotate_p=1.0)
+    img = Image.new("RGB", (48, 48), (0, 0, 0))
+    img.paste((255, 255, 255), (0, 20, 48, 28))  # horizontal bar
+    for seed in range(20):
+        out = aug._rotate(img, random.Random(seed))
+        ys, xs = np.nonzero(np.asarray(out)[..., 0] > 128)
+        slope = np.polyfit(xs, ys, 1)[0]
+        assert abs(np.degrees(np.arctan(slope))) <= 10.5
+
+
+def test_jpeg_recompression_is_lossy_and_quality_bounded() -> None:
+    noisy = Image.fromarray(
+        np.random.default_rng(2).integers(0, 255, (64, 64, 3), np.uint8)
+    )
+    aug = _plain_aug(jpeg_p=1.0, jpeg_quality=(40, 40))
+    out = aug._recompress(noisy, random.Random(0))
+    assert out.size == noisy.size and out.mode == "RGB"
+    assert not np.array_equal(np.asarray(out), np.asarray(noisy))
+    full = aug(noisy, random.Random(0))
+    assert (
+        full.shape == (3, 48, 48)
+        and float(full.min()) >= -1.0
+        and float(full.max()) <= 1.0
+    )
+
+
 def test_class_weights_sqrt_inverse() -> None:
     counts = [40, 160, 2560]
     w = td.class_weights(counts, 0.5)
