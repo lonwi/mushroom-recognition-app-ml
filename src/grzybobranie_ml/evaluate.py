@@ -240,8 +240,23 @@ def evaluate_run(
     num_workers: int | None = None,
     coverage_csv: Path = Path("configs/pokrycie-67.csv"),
     pairs_json: Path = Path("configs/karty_sobowtory.json"),
+    val_subset_manifest: Path | None = None,
 ) -> dict[str, Any]:
     run_dir = Path(run_dir)
+    subset_keys: set[str] | None = None
+    if val_subset_manifest is not None:
+        # Restrict val to the val rows of an earlier split manifest (e.g. bf2b19c4,
+        # 13,082 images) so runs on a grown val stay comparable. Test is never touched.
+        import pyarrow.parquet as pq
+
+        t = pq.read_table(val_subset_manifest, columns=["original_sha256", "split"])
+        subset_keys = {
+            k
+            for k, sp in zip(
+                t["original_sha256"].to_pylist(), t["split"].to_pylist(), strict=True
+            )
+            if sp == "val"
+        }
     if "val" not in splits:
         raise ValueError("val is required (temperature is fitted on val)")
     cfg = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
@@ -279,7 +294,9 @@ def evaluate_run(
         num_workers if num_workers is not None else cfg["data"]["num_workers"]
     )
     out_dir = run_dir / "eval"
-    out_dir.mkdir(exist_ok=True)
+    if subset_keys is not None:
+        out_dir = out_dir / "val_subset"
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     preds: dict[str, dict[str, Any]] = {}
     timing = {}
@@ -293,6 +310,21 @@ def evaluate_run(
         )
         preds[split] = tr.predict(model, loader, device, amp_dtype)
         timing[split] = time.time() - t0
+        if split == "val" and subset_keys is not None:
+            pr = preds[split]
+            keep = np.asarray([k in subset_keys for k in pr["keys"]], dtype=bool)
+            found = {k for k in pr["keys"] if k in subset_keys}
+            if len(found) != len(subset_keys):
+                raise ValueError(
+                    f"val subset: {len(subset_keys) - len(found)} of {len(subset_keys)} "
+                    "reference val images are not in the current val split"
+                )
+            preds[split] = {
+                "logits": pr["logits"][keep],
+                "labels": pr["labels"][keep],
+                "keys": [k for k, m_ in zip(pr["keys"], keep, strict=True) if m_],
+                "obs": [o for o, m_ in zip(pr["obs"], keep, strict=True) if m_],
+            }
         p = preds[split]
         np.savez_compressed(
             out_dir / f"logits_{split}.npz",
@@ -317,6 +349,12 @@ def evaluate_run(
         "temperature": t,
         "splits": {},
     }
+    if subset_keys is not None:
+        metrics["val_subset"] = {
+            "manifest": str(val_subset_manifest),
+            "reference_val_images": len(subset_keys),
+            "temperature_fit": "on the subset",
+        }
     hs_reports = {}
     for split, p in preds.items():
         lg, lb = p["logits"], p["labels"]
@@ -455,6 +493,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="reference float64 P1 preprocessing (slower)",
     )
+    ap.add_argument(
+        "--val-subset-manifest",
+        type=Path,
+        default=None,
+        help=(
+            "split manifest whose val rows define a val subset (e.g. the bf2b19c4 "
+            "manifest, 13,082 images); writes to <run>/eval/val_subset/"
+        ),
+    )
     ap.add_argument("--device", default=None)
     ap.add_argument("--num-workers", type=int, default=None)
     args = ap.parse_args(argv)
@@ -469,6 +516,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         exact_p1=args.exact_p1,
         device=torch.device(args.device) if args.device else None,
         num_workers=args.num_workers,
+        val_subset_manifest=args.val_subset_manifest,
     )
     for s, x in m["splits"].items():
         print(

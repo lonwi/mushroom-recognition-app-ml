@@ -479,6 +479,7 @@ def prepare(
     dedup_sidecar: Sequence[dict[str, Any]] | None = None,
     assume_inaturalist_cc40: bool = False,
     meta: dict[str, Any] | None = None,
+    frozen: dict[str, Any] | None = None,
 ) -> PrepareResult:
     """Pure pipeline: no I/O. Returns status, output rows and the report dictionary."""
     report: dict[str, Any] = {
@@ -732,19 +733,50 @@ def prepare(
             failures.append(_split_failures(pre))
         return _finish("FAILED", report, failures)
 
-    res = assign_splits([r["species_slug"] for r in kept], obs_tokens, group_keys, salt)
-    report["split_targets"] = res.targets
-    if not res.ok:
-        failures.append(_split_failures(res))
-        return _finish("FAILED", report, failures)
+    if frozen is None:
+        res = assign_splits(
+            [r["species_slug"] for r in kept], obs_tokens, group_keys, salt
+        )
+        report["split_targets"] = res.targets
+        if not res.ok:
+            failures.append(_split_failures(res))
+            return _finish("FAILED", report, failures)
 
-    for r in kept:
-        r["split"] = res.group_split[r["group_key"]]
+        for r in kept:
+            r["split"] = res.group_split[r["group_key"]]
+    else:
+        # Frozen split: keep the base assignment, place only appended rows by rules.
+        from grzybobranie_ml import frozen_split as fs
+
+        try:
+            base = fs.load_base_assignment(
+                frozen["base_manifest"], frozen.get("base_manifest_sha256")
+            )
+            report["frozen_split"] = {
+                "base_revision": frozen.get("base_revision"),
+                "base_manifest": str(frozen["base_manifest"]),
+                "base_manifest_sha256": fs.sha256_file(frozen["base_manifest"]),
+                **fs.assign_frozen(kept, ood, base, frozen["rules"]),
+            }
+        except fs.FrozenSplitError as exc:
+            report["frozen_split"] = {
+                "base_revision": frozen.get("base_revision"),
+                "problems": exc.problems,
+            }
+            failures.append({"step": "frozen_split", "problems": exc.problems})
+            return _finish("FAILED", report, failures)
 
     labels = sorted({_s(r["species_slug"]) for r in kept})
     index = {s: i for i, s in enumerate(labels)}
 
-    report["warnings"] = _component_warnings(kept, res.obs_per_species)
+    if frozen is None:
+        obs_per_species = res.obs_per_species
+    else:
+        obs_sets: dict[str, set[str]] = defaultdict(set)
+        for r in kept:
+            obs_sets[_s(r["species_slug"])].add(r["obs_token"])
+        obs_per_species = {k: len(v) for k, v in obs_sets.items()}
+    report["warnings"] = _component_warnings(kept, obs_per_species)
     report["largest_components"] = _largest_components(kept)
     report["anomalies"] = _anomalies(kept)
     leaks = _leak_check(kept)
@@ -1110,6 +1142,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     ap.add_argument("--out", default=str(REPO_ROOT / "data" / "splits"))
     ap.add_argument(
+        "--frozen-base",
+        help="override configs/data.json frozen_split.base_manifest (previous split manifest)",
+    )
+    ap.add_argument(
         "--exclude-species",
         action="append",
         default=[],
@@ -1168,6 +1204,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         meta["dedup_sidecar_path"] = str(sidecar_path)
         meta["dedup_sidecar_sha256"] = sha256_file(sidecar_path)
         sidecar = load_dedup_sidecar(sidecar_path)
+    frozen = None
+    if cfg.get("frozen_split"):
+        frozen = dict(cfg["frozen_split"])
+        base_path = Path(args.frozen_base or frozen["base_manifest"])
+        if not base_path.is_absolute():
+            base_path = REPO_ROOT / base_path
+        frozen["base_manifest"] = base_path
+        if not base_path.is_file():
+            print(f"frozen split base manifest not found: {base_path}", file=sys.stderr)
+            return 2
     rows = read_manifest(manifest_path)
     result = prepare(
         rows,
@@ -1179,6 +1225,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         dedup_sidecar=sidecar,
         assume_inaturalist_cc40=bool(cfg.get("assume_inaturalist_cc40", False)),
         meta=meta,
+        frozen=frozen,
     )
     written = write_outputs(result, Path(args.out))
     print(f"status: {result.status}")
