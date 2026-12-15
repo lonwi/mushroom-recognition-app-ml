@@ -473,3 +473,51 @@ def test_cli_train_then_eval(
     )
     m = json.loads((tmp_path / "runs/cli/eval/metrics.json").read_text())
     assert set(m["splits"]) == {"val"}  # test only when asked explicitly
+
+
+def test_evaluate_val_subset_manifest(shards: Path, tmp_path: Path) -> None:
+    import pyarrow.parquet as pq
+
+    cfg = _cfg(shards)
+    run = shards / "runs" / "subset"
+    tr.train(cfg, run, device=torch.device("cpu"), hf_revision=HF_REV)
+    full = ev.evaluate_run(
+        run,
+        ["val"],
+        device=torch.device("cpu"),
+        num_workers=0,
+        coverage_csv=REPO / "configs/pokrycie-67.csv",
+        pairs_json=REPO / "configs/karty_sobowtory.json",
+    )
+    table = pq.read_table(shards / "splits" / "split_manifest.parquet")
+    rows = [r for r in table.to_pylist() if r["split"] == "val"]
+    assert len(rows) >= 2
+    ref = tmp_path / "ref_split_manifest.parquet"
+    pq.write_table(pa.Table.from_pylist(rows[:-1], schema=table.schema), ref)
+    sub = ev.evaluate_run(
+        run,
+        ["val"],
+        device=torch.device("cpu"),
+        num_workers=0,
+        coverage_csv=REPO / "configs/pokrycie-67.csv",
+        pairs_json=REPO / "configs/karty_sobowtory.json",
+        val_subset_manifest=ref,
+    )
+    assert sub["splits"]["val"]["n"] == len(rows) - 1
+    assert full["splits"]["val"]["n"] == len(rows)
+    assert (run / "eval" / "val_subset" / "metrics.json").is_file()
+    assert sub["val_subset"]["reference_val_images"] == len(rows) - 1
+    # a reference image missing from the current val split is an error
+    bad = table.to_pylist()
+    extra = dict(next(r for r in bad if r["split"] == "train"), split="val")
+    pq.write_table(pa.Table.from_pylist(rows + [extra]), ref)
+    with pytest.raises(ValueError, match="val subset"):
+        ev.evaluate_run(
+            run,
+            ["val"],
+            device=torch.device("cpu"),
+            num_workers=0,
+            coverage_csv=REPO / "configs/pokrycie-67.csv",
+            pairs_json=REPO / "configs/karty_sobowtory.json",
+            val_subset_manifest=ref,
+        )

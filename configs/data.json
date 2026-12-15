@@ -1,11 +1,25 @@
 {
   "hf_dataset_repo": "lonwi/grzybobranie-zdjecia",
-  "hf_dataset_revision": "bf2b19c4f44ac62cd8ccfd0172665c217a6ac420",
+  "hf_dataset_revision": "e14a78d9aa6b244bd193daaa7a29ac5ebefbdf61",
   "manifest": "manifest_768.parquet",
   "ui_exclusions": "data/species-65-20261117/train_only_over_3.csv",
   "dedup_sidecar": "data/dedup/duplicates_20261128.csv",
   "assume_inaturalist_cc40": false,
   "recipe": "jpeg_q85_max768_v1",
   "classes_csv": "configs/pokrycie-67.csv",
-  "license_map": "configs/license_map_v1.json"
+  "license_map": "configs/license_map_v1.json",
+  "frozen_split": {
+    "base_revision": "bf2b19c4f44ac62cd8ccfd0172665c217a6ac420",
+    "base_manifest": "configs/frozen_split_bf2b19c4.parquet",
+    "base_manifest_sha256": "5aa2297b080f5adb6d1c1083b8d01fc36144ebc1d4da1aa2ceec01a18350c3c1",
+    "source_manifest_sha256": "21a0b9f623b05cac81a3ab93b3a729044c4cccecb9b05f3c984562a14d7c8a74",
+    "rules": {
+      "species-deadly-20261215": {
+        "mode": "author"
+      },
+      "species-deadly-sameobs-20261215": {
+        "mode": "observation"
+      }
+    }
+  }
 }
