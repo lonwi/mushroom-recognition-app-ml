@@ -149,6 +149,7 @@ python -m grzybobranie_ml.pack_shards           # implemented; see DATA_CONTRACT
 python -m grzybobranie_ml.train --run-id baseline-effv2s-01     # implemented; configs/train_baseline.json
 python -m grzybobranie_ml.train --run-id baseline-effv2s-01     # same command resumes from runs/<id>/checkpoints/last.pt
 python -m grzybobranie_ml.evaluate --run runs/baseline-effv2s-01 # val; add --splits val,test for the final report
+python -m grzybobranie_ml.train --config configs/train_effv2s_256.json --run-id effv2s-256-01  # run 2: 256 px + rotation/JPEG augs (docs/decisions/2026-12-13-train-256px.md)
 
 # planned (mobile candidate / distillation after the baseline):
 python -m grzybobranie_ml.train \

@@ -13,7 +13,10 @@ Only the standard library ``tarfile`` is used (no ``webdataset`` dependency):
   then ``/127.5 - 1`` (or the backbone mean/std). The box filter is a vectorised
   copy of the P1 reference (``preprocess.resize_box``), not Pillow's BOX filter. Train-time augmentation happens
   before that chain (random crop of the source photo, flip) or is consistent
-  with it (light colour jitter / blur on the uint8 image).
+  with it (light colour jitter / blur on the uint8 image). Optional (off by default, so the
+  224 px baseline is unchanged): JPEG recompression of the source crop (before the resize,
+  the order in which a phone photo is recompressed and then resized) and a small rotation
+  after the resize with reflected borders (no black corners).
 """
 
 from __future__ import annotations
@@ -266,6 +269,33 @@ class TrainAugment:
     contrast: float = 0.2
     saturation: float = 0.15
     blur_p: float = 0.1
+    rotate_deg: float = 0.0  # max |angle| in degrees, uniform in [-d, d]
+    rotate_p: float = 0.0  # probability of rotating (0 = off)
+    jpeg_p: float = (
+        0.0  # probability of JPEG recompression of the source crop (0 = off)
+    )
+    jpeg_quality: Sequence[int] = (40, 95)  # inclusive, uniform integer quality
+
+    def _recompress(self, image: Image.Image, rng: random.Random) -> Image.Image:
+        quality = rng.randint(int(self.jpeg_quality[0]), int(self.jpeg_quality[1]))
+        buf = io.BytesIO()
+        image.convert("RGB").save(buf, format="JPEG", quality=quality)
+        buf.seek(0)
+        out = Image.open(buf)
+        out.load()
+        return out
+
+    def _rotate(self, image: Image.Image, rng: random.Random) -> Image.Image:
+        angle = rng.uniform(-self.rotate_deg, self.rotate_deg)
+        w, h = image.size
+        # padding that keeps the rotated frame inside the reflected canvas
+        t = math.radians(abs(angle))
+        pad = math.ceil(max(w, h) * ((math.cos(t) + math.sin(t)) / 2 - 0.5)) + 2
+        arr = np.pad(
+            np.asarray(image), ((pad, pad), (pad, pad), (0, 0)), mode="reflect"
+        )
+        big = Image.fromarray(arr).rotate(angle, resample=Image.Resampling.BILINEAR)
+        return big.crop((pad, pad, pad + w, pad + h))
 
     def _crop_box(
         self, w: int, h: int, rng: random.Random
@@ -284,9 +314,13 @@ class TrainAugment:
     def __call__(self, image: Image.Image, rng: random.Random) -> torch.Tensor:
         x, y, cw, ch = self._crop_box(*image.size, rng)
         image = image.crop((x, y, x + cw, y + ch))
+        if self.jpeg_p > 0 and rng.random() < self.jpeg_p:
+            image = self._recompress(image, rng)
         image = p1_resize(image, self.size, np.float32)
         if rng.random() < self.hflip:
             image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        if self.rotate_p > 0 and self.rotate_deg > 0 and rng.random() < self.rotate_p:
+            image = self._rotate(image, rng)
         for enh, amount in (
             (ImageEnhance.Brightness, self.brightness),
             (ImageEnhance.Contrast, self.contrast),
