@@ -46,3 +46,6 @@ artifacts/**
 *.keras
 *.h5
 *.tflite
+
+# Przebiegi treningowe (checkpointy, logi, raporty ewaluacji; bez zdjęć)
+runs/

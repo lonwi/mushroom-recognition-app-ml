@@ -89,6 +89,7 @@ Dla każdego gatunku i splitu: liczba **unikalnych obserwacji**, **unikalnych au
 - **RTX 5070 Laptop, 8 GB VRAM:** start od batcha 32, zwiększanie tylko jeśli się mieści; w razie potrzeby gradient checkpointing lub akumulacja gradientu.
 - Dane z shardów WebDataset (`pack_shards`), kolejność etykiet z `labels.json`.
 - Wybór między kandydatami: ten sam budżet epok, jedno ziarno, ocena na `val` (macro F1, tie-break: recall `high_stakes`). `test` tylko do końcowego raportu.
+- Implementacja baseline'u i jej szczegółowe decyzje (loader, augmentacje, niezbalansowanie, wznawianie, ewaluacja): `docs/decisions/2026-12-05-train-baseline.md` (GM-4).
 - Baseline służy jako punkt odniesienia jakości. **Destylacja do kandydata mobilnego** (np. `mobilenetv4_conv_small` z README) zostanie **rozstrzygnięta po baseline** (decyzja z 28.11). Eksport LiteRT jest przedmiotem osobnych etapów (P2/P3).
 
 ## 5. Potwierdzone decyzje (28.11.2026)
