@@ -145,7 +145,58 @@ def validate_config(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError("augment.jpeg_quality must be [low, high] within 1..100")
     if cfg["train"]["freeze_backbone_epochs"] >= cfg["train"]["epochs"]:
         raise ConfigError("train.freeze_backbone_epochs must be < train.epochs")
+    _validate_oe(cfg)
     return cfg
+
+
+# Optional sections (absent = off; an absent section leaves config_hash, the loss and
+# the RNG stream exactly as before):
+#   "oe":          Energy-Bounded Outlier Exposure on an external CC0 image set
+#   "safety_loss": asymmetric extra penalty on toxic -> edible probability mass
+_OE_KEYS = {
+    "enabled",
+    "manifest",
+    "images_dir",
+    "lambda",
+    "margin_in",
+    "margin_out",
+    "temperature",
+    "batch_size",
+    "num_workers",
+    "check_disjoint",
+}
+_SAFETY_KEYS = {"enabled", "lambda", "general_weight", "pairs_json"}
+
+
+def _validate_oe(cfg: dict[str, Any]) -> None:
+    oe_cfg = cfg.get("oe")
+    if oe_cfg is not None:
+        if not isinstance(oe_cfg, dict):
+            raise ConfigError("oe must be an object")
+        unknown = set(oe_cfg) - _OE_KEYS
+        if unknown:
+            raise ConfigError(f"oe: unknown keys {sorted(unknown)}")
+        if oe_cfg.get("enabled"):
+            for key in ("manifest", "lambda", "margin_in", "margin_out"):
+                if key not in oe_cfg:
+                    raise ConfigError(f"oe.{key} is required when oe.enabled")
+            if float(oe_cfg["lambda"]) < 0:
+                raise ConfigError("oe.lambda must be >= 0")
+            if float(oe_cfg["margin_in"]) >= float(oe_cfg["margin_out"]):
+                raise ConfigError("oe.margin_in must be < oe.margin_out")
+            if float(oe_cfg.get("temperature", 1.0)) <= 0:
+                raise ConfigError("oe.temperature must be > 0")
+            if int(oe_cfg.get("batch_size", 16)) < 1:
+                raise ConfigError("oe.batch_size must be >= 1")
+    sl = cfg.get("safety_loss")
+    if sl is not None:
+        if not isinstance(sl, dict):
+            raise ConfigError("safety_loss must be an object")
+        unknown = set(sl) - _SAFETY_KEYS
+        if unknown:
+            raise ConfigError(f"safety_loss: unknown keys {sorted(unknown)}")
+        if float(sl.get("lambda", 0.0)) < 0 or float(sl.get("general_weight", 0.0)) < 0:
+            raise ConfigError("safety_loss.lambda and general_weight must be >= 0")
 
 
 def load_config(path: Path, overrides: Sequence[str] = ()) -> dict[str, Any]:
@@ -469,10 +520,29 @@ def train(
         weights = td.class_weights(
             shards.class_counts["train"], float(cfg["imbalance"]["power"])
         )
-    criterion = nn.CrossEntropyLoss(
+    criterion: nn.Module = nn.CrossEntropyLoss(
         weight=torch.tensor(weights, device=device) if weights else None,
         label_smoothing=float(tcfg["label_smoothing"]),
     )
+    sl_cfg = cfg.get("safety_loss") or {}
+    if sl_cfg.get("enabled"):
+        from grzybobranie_ml import oe as oe_mod
+
+        toxic, edible, pairs = oe_mod.toxic_edible_from_pairs_json(
+            Path(sl_cfg.get("pairs_json", "configs/karty_sobowtory.json"))
+        )
+        criterion = oe_mod.SafetyCrossEntropyLoss(
+            oe_mod.danger_mask(
+                shards.labels,
+                toxic,
+                edible,
+                pairs,
+                float(sl_cfg.get("general_weight", 0.25)),
+            ),
+            class_weights=torch.tensor(weights) if weights else None,
+            label_smoothing=float(tcfg["label_smoothing"]),
+            safety_lambda=float(sl_cfg.get("lambda", 0.5)),
+        ).to(device)
 
     acfg = cfg["augment"]
     size = int(dcfg["image_size"])
@@ -504,6 +574,61 @@ def train(
         seed=int(tcfg["seed"]),
     )
     val_ds = td.ShardStream(shards.shards["val"], eval_tf, shuffle=False)
+
+    oe_cfg = cfg.get("oe") or {}
+    oe_ds = oe_loss = None
+    oe_lambda = 0.0
+    if oe_cfg.get("enabled") and float(oe_cfg["lambda"]) > 0:
+        from grzybobranie_ml import oe as oe_mod
+
+        oe_manifest = Path(oe_cfg["manifest"])
+        oe_images = Path(oe_cfg.get("images_dir") or oe_manifest.parent)
+        oe_rows = oe_mod.load_oe_manifest(oe_manifest)
+        if oe_cfg.get("check_disjoint", True):
+            rep_ = oe_mod.check_oe_manifest(
+                oe_manifest,
+                oe_images,
+                oe_mod._reference_rows(
+                    Path(
+                        dcfg.get("split_manifest", "data/splits/split_manifest.parquet")
+                    ),
+                    None,
+                ),
+                verify_files=False,
+            )
+            if not rep_["ok"]:
+                raise ConfigError(f"OE manifest rejected: {rep_['problems']}")
+        oe_ds = oe_mod.OEImageDataset(
+            oe_rows, oe_images, train_tf, seed=int(tcfg["seed"])
+        )
+        oe_loss = oe_mod.EnergyBoundedOELoss(
+            margin_in=float(oe_cfg["margin_in"]),
+            margin_out=float(oe_cfg["margin_out"]),
+            temperature=float(oe_cfg.get("temperature", 1.0)),
+        )
+        oe_lambda = float(oe_cfg["lambda"])
+
+    def oe_batches(epoch: int):
+        """Endless OE batches; own torch.Generator, so the global RNG is untouched."""
+        assert oe_ds is not None
+        oe_ds.set_epoch(epoch)
+        cycle = 0
+        while True:
+            gen = torch.Generator().manual_seed(
+                int(tcfg["seed"]) * 1000 + epoch * 37 + cycle
+            )
+            n_w = int(oe_cfg.get("num_workers", 2))
+            dl = DataLoader(
+                oe_ds,
+                batch_size=int(oe_cfg.get("batch_size", 16)),
+                shuffle=True,
+                generator=gen,
+                num_workers=n_w,
+                drop_last=len(oe_ds) >= int(oe_cfg.get("batch_size", 16)),
+                pin_memory=torch.cuda.is_available(),
+            )
+            yield from dl
+            cycle += 1
 
     state: dict[str, Any] = {
         "epoch": 0,
@@ -625,6 +750,8 @@ def train(
         train_ds.set_epoch(epoch, round_)
         loader = make_loader(train_ds, bs, workers, drop_last=True)
         it = iter(loader)
+        oe_it = oe_batches(epoch) if oe_ds is not None and not frozen else None
+        oe_sum = 0.0
         loss_sum, loss_n, seen, t_log = 0.0, 0, 0, time.time()
         set_lrs(state["global_step"])
         opt.zero_grad(set_to_none=True)
@@ -637,10 +764,25 @@ def train(
             y = y.to(device, non_blocking=True)
             if device.type == "cuda":
                 x = x.contiguous(memory_format=torch.channels_last)
-            with torch.autocast(
-                device.type, dtype=amp_dtype, enabled=amp_dtype is not None
-            ):
-                loss = criterion(model(x), y) / accum
+            if oe_it is None:
+                with torch.autocast(
+                    device.type, dtype=amp_dtype, enabled=amp_dtype is not None
+                ):
+                    loss = criterion(model(x), y) / accum
+            else:
+                assert oe_loss is not None
+                xo = next(oe_it).to(device, non_blocking=True)
+                xx = torch.cat([x, xo])
+                if device.type == "cuda":
+                    xx = xx.contiguous(memory_format=torch.channels_last)
+                with torch.autocast(
+                    device.type, dtype=amp_dtype, enabled=amp_dtype is not None
+                ):
+                    z = model(xx)
+                    zi, zo = z[: x.shape[0]], z[x.shape[0] :]
+                    l_oe = oe_loss(zi, zo)
+                    loss = (criterion(zi, y) + oe_lambda * l_oe) / accum
+                oe_sum += float(l_oe.detach())
             scaler.scale(loss).backward()
             loss_sum += float(loss.detach()) * accum
             loss_n += 1
@@ -677,6 +819,8 @@ def train(
                     "img_per_s": ips,
                     "frozen_backbone": frozen,
                 }
+                if oe_it is not None:
+                    rec["oe_loss"] = oe_sum / max(1, loss_n)
                 if device.type == "cuda":
                     rec["vram_max_alloc_gb"] = torch.cuda.max_memory_allocated() / 2**30
                     rec["vram_max_reserved_gb"] = (
@@ -695,12 +839,13 @@ def train(
                 )
                 write_status({"phase": "train", "last": rec})
                 loss_sum, loss_n, seen, t_log = 0.0, 0, 0, time.time()
+                oe_sum = 0.0
             if step % int(tcfg["ckpt_every_steps"]) == 0:
                 save_last()
             if max_steps is not None and step >= max_steps:
                 stopped = True
                 break
-        del it, loader
+        del it, loader, oe_it
         if stopped:
             save_last()
             write_status({"phase": "stopped_at_max_steps"})
