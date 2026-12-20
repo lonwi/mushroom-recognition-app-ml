@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from grzybobranie_ml import frozen_split as fs
 from grzybobranie_ml.licenses import LicenseMap
 from grzybobranie_ml.prepare_data import (
     ClassSpec,
@@ -223,8 +224,14 @@ def test_cli_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     out = tmp_path / "out"
     sidecar = tmp_path / "dup.csv"
     sidecar.write_text("path,sha256,dup_group,keep,reason\n", encoding="utf-8")
+    cfg = json.loads((ROOT / "configs" / "data.json").read_text(encoding="utf-8"))
+    cfg.pop("frozen_split", None)
+    cfg_path = tmp_path / "data.json"
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
     code = main(
         [
+            "--config",
+            str(cfg_path),
             "--manifest",
             str(manifest),
             "--ui-exclusions",
@@ -483,3 +490,222 @@ def test_inaturalist_assumption_is_off_by_default() -> None:
     )
     assert on.report["licenses"]["training_version_unknown"] == 0
     assert on.report["licenses"]["training_version_assumed_inat_cc40"] == 90
+
+
+# --------------------------------------------------------------------------- frozen split
+
+
+def _write_base(tmp_path: Path, res) -> Path:
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    base = tmp_path / "base_split_manifest.parquet"
+    pq.write_table(pa.Table.from_pylist(res.rows), base)
+    return base
+
+
+def _frozen_setup(tmp_path: Path):
+    base_res = prepare(_base(), CLASSES, LIC, [], SALT)
+    assert base_res.ok
+    base = _write_base(tmp_path, base_res)
+    split_of = {r["path"]: r["split"] for r in base_res.rows}
+    return base_res, base, split_of
+
+
+def _author_with_split(base_res, split: str, species: str = "alpha") -> str:
+    for r in base_res.rows:
+        if r["split"] == split and r["species_slug"] == species:
+            return r["author_key"]
+    raise AssertionError(split)
+
+
+def _obs_with_split(base_res, split: str, species: str = "alpha") -> str:
+    for r in base_res.rows:
+        if r["split"] == split and r["species_slug"] == species:
+            return r["observation_id"]
+    raise AssertionError(split)
+
+
+RULES = {
+    "set-train": {"mode": "train"},
+    "set-obs": {"mode": "observation"},
+    "set-author": {"mode": "author"},
+}
+
+
+def test_frozen_split_keeps_old_rows_and_applies_rules(tmp_path: Path) -> None:
+    base_res, base, split_of = _frozen_setup(tmp_path)
+    rows = _base()
+    # train rule: new author
+    rows.append(_row("alpha", 900, set="set-train"))
+    # observation rule: extra photo of an existing val observation
+    val_obs = _obs_with_split(base_res, "val")
+    src = next(r for r in base_res.rows if r["observation_id"] == val_obs)
+    rows.append(
+        _row(
+            "alpha",
+            901,
+            observation_id=val_obs,
+            author_key=src["author_key"],
+            set="set-obs",
+        )
+    )
+    # author rule: new observation by an author whose group is in test
+    test_author = _author_with_split(base_res, "test")
+    rows.append(_row("alpha", 902, author_key=test_author, set="set-author"))
+    # reserve species stays out of the split manifest
+    rows += _species("reserve_sp", 2, set="set-reserve")
+
+    res = prepare(
+        rows, CLASSES, LIC, [], SALT, frozen={"base_manifest": base, "rules": RULES}
+    )
+    assert res.ok, res.report["failures"]
+    new_split = {r["path"]: r["split"] for r in res.rows}
+    for p, s in split_of.items():
+        assert new_split[p] == s
+    assert new_split["images/alpha/0900_0.jpg"] == "train"
+    assert new_split["images/alpha/0901_0.jpg"] == "val"
+    assert new_split["images/alpha/0902_0.jpg"] == "test"
+    assert not any(r["species_slug"] == "reserve_sp" for r in res.rows)
+    assert res.labels == base_res.labels
+    fz = res.report["frozen_split"]
+    assert fz["new_rows"] == 3
+    assert fz["new_rows_by_set_and_split"]["set-author"] == {"test": 1}
+
+
+def _problems(res) -> set[str]:
+    assert not res.ok
+    return {
+        p["problem"]
+        for f in res.report["failures"]
+        if f["step"] == "frozen_split"
+        for p in f["problems"]
+    }
+
+
+def test_frozen_split_new_row_without_rule_fails(tmp_path: Path) -> None:
+    _, base, _ = _frozen_setup(tmp_path)
+    rows = _base() + [_row("alpha", 900, set="set-unknown")]
+    res = prepare(
+        rows, CLASSES, LIC, [], SALT, frozen={"base_manifest": base, "rules": RULES}
+    )
+    assert "new_row_without_rule" in _problems(res)
+
+
+def test_frozen_split_train_rule_refuses_duplicate_of_val_or_test(
+    tmp_path: Path,
+) -> None:
+    base_res, base, _ = _frozen_setup(tmp_path)
+    val_row = next(r for r in base_res.rows if r["split"] == "val")
+    dup = _row("alpha", 900, set="set-train", sha256=val_row["sha256"])
+    # through prepare(): exact dedup drops the copy before the split, so nothing is placed
+    res = prepare(
+        _base() + [dup],
+        CLASSES,
+        LIC,
+        [],
+        SALT,
+        frozen={"base_manifest": base, "rules": RULES},
+    )
+    assert res.ok, res.report["failures"]
+    assert dup["path"] not in {r["path"] for r in res.rows}
+    assert res.report["frozen_split"]["new_rows"] == 0
+    # directly: a train-rule row still in the pool that shares a sha with val is refused
+    kept = [dict(r) for r in base_res.rows if r["split"] != "ood"]
+    ood = [dict(r) for r in base_res.rows if r["split"] == "ood"]
+    kept.append(dict(dup, group_key="author:new"))
+    base_map = {r["path"]: r["split"] for r in base_res.rows}
+    with pytest.raises(fs.FrozenSplitError) as exc:
+        fs.assign_frozen(kept, ood, base_map, RULES)
+    assert "train_rule_row_in_dedup_cluster_with_val_or_test" in {
+        p["problem"] for p in exc.value.problems
+    }
+
+
+def test_frozen_split_observation_rule_refuses_unknown_observation(
+    tmp_path: Path,
+) -> None:
+    _, base, _ = _frozen_setup(tmp_path)
+    rows = _base() + [_row("alpha", 900, set="set-obs")]
+    res = prepare(
+        rows, CLASSES, LIC, [], SALT, frozen={"base_manifest": base, "rules": RULES}
+    )
+    assert "observation_not_in_base" in _problems(res)
+
+
+def test_frozen_split_author_rule_refuses_unseen_author(tmp_path: Path) -> None:
+    _, base, _ = _frozen_setup(tmp_path)
+    rows = _base() + [_row("alpha", 900, set="set-author")]
+    res = prepare(
+        rows, CLASSES, LIC, [], SALT, frozen={"base_manifest": base, "rules": RULES}
+    )
+    assert "author_group_not_in_base" in _problems(res)
+
+
+def test_frozen_split_author_rule_fails_when_author_would_span_splits(
+    tmp_path: Path,
+) -> None:
+    base_res, base, _ = _frozen_setup(tmp_path)
+    # a train-rule row by an author whose existing group is in val leaks across splits
+    val_author = _author_with_split(base_res, "val")
+    rows = _base() + [_row("alpha", 900, author_key=val_author, set="set-train")]
+    res = prepare(
+        rows, CLASSES, LIC, [], SALT, frozen={"base_manifest": base, "rules": RULES}
+    )
+    probs = _problems(res)
+    assert "author_key_spans_splits" in probs and "group_key_spans_splits" in probs
+
+
+def test_frozen_split_detects_missing_base_rows_and_wrong_sha(tmp_path: Path) -> None:
+    _, base, _ = _frozen_setup(tmp_path)
+    fewer = [r for r in _base() if r["path"] != "images/alpha/0000_0.jpg"]
+    res = prepare(
+        fewer, CLASSES, LIC, [], SALT, frozen={"base_manifest": base, "rules": RULES}
+    )
+    assert "base_rows_missing_from_pool" in _problems(res)
+    res = prepare(
+        _base(),
+        CLASSES,
+        LIC,
+        [],
+        SALT,
+        frozen={
+            "base_manifest": base,
+            "base_manifest_sha256": "0" * 64,
+            "rules": RULES,
+        },
+    )
+    assert "base_manifest_sha256_mismatch" in _problems(res)
+
+
+def test_repo_config_frozen_rules() -> None:
+    cfg = json.loads((ROOT / "configs" / "data.json").read_text(encoding="utf-8"))
+    fz = cfg["frozen_split"]
+    assert fz["base_revision"] == "bf2b19c4f44ac62cd8ccfd0172665c217a6ac420"
+    assert fz["rules"]["species-deadly-20261215"]["mode"] == "author"
+    assert fz["rules"]["species-deadly-sameobs-20261215"]["mode"] == "observation"
+    assert len(fz["base_manifest_sha256"]) == 64
+
+
+def test_repo_committed_frozen_base_is_salt_free_and_matches_config() -> None:
+    import hashlib
+
+    import pyarrow.parquet as pq
+
+    cfg = json.loads((ROOT / "configs" / "data.json").read_text(encoding="utf-8"))
+    fz = cfg["frozen_split"]
+    base = ROOT / fz["base_manifest"]
+    assert base.is_file(), (
+        "the frozen base must be committed so a fresh clone can rebuild"
+    )
+    assert not fz["base_manifest"].startswith("data/")
+    assert hashlib.sha256(base.read_bytes()).hexdigest() == fz["base_manifest_sha256"]
+    table = pq.read_table(base)
+    assert table.schema.names == ["path", "original_sha256", "split"]
+    assert table.num_rows == 91449
+    counts = {}
+    for s_ in table["split"].to_pylist():
+        counts[s_] = counts.get(s_, 0) + 1
+    assert counts == {"train": 60602, "val": 13082, "test": 13314, "ood": 4451}
+    loaded = fs.load_base_assignment(base, fz["base_manifest_sha256"])
+    assert len(loaded) == 91449
