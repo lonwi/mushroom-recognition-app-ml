@@ -27,6 +27,11 @@ train = [
     "torch>=2.15.0",
     "torchvision>=0.29.0",
 ]
+export = [
+    "litert-torch>=0.10.0",
+    "ai-edge-litert>=2.3.0",
+    "ai-edge-quantizer>=0.10.1",
+]
 dev = [
     "pytest>=8.0.0",
     "ruff>=0.6.0",
