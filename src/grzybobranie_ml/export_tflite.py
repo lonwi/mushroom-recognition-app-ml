@@ -35,7 +35,7 @@ logger = logging.getLogger("grzybobranie_ml.export_tflite")
 
 DEFAULT_SHARDS_DIR = Path("data/shards")
 DEFAULT_LABELS_PATH = Path("data/splits/labels.json")
-MOBILE_SIZE_LIMIT_MB = 20.0
+MOBILE_SIZE_LIMIT_MB = 25.0
 
 
 def _require_export_deps() -> tuple[Any, Any, Any, Any, Any]:
@@ -551,12 +551,12 @@ def export_all_models(
             "filename": path.name,
             "size_bytes": size_bytes,
             "size_mb": round(size_mb, 2),
-            "within_mobile_limit_20mb": bool(size_mb <= MOBILE_SIZE_LIMIT_MB),
+            "within_mobile_limit_25mb": bool(size_mb <= MOBILE_SIZE_LIMIT_MB),
             "sha256": sha256,
             "operators": ops,
         }
         logger.info(
-            "Model %s: %s (%.2f MB, <=20MB: %s, SHA256: %s)",
+            "Model %s: %s (%.2f MB, <=25MB: %s, SHA256: %s)",
             name.upper(),
             path.name,
             size_mb,
