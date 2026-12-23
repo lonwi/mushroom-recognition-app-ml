@@ -28,7 +28,9 @@ from typing import Any
 import numpy as np
 import torch
 
+from grzybobranie_ml import class_merge as cm
 from grzybobranie_ml import evaluate as ev
+from grzybobranie_ml import train_data as td
 from grzybobranie_ml import train_metrics as tm
 
 logger = logging.getLogger("grzybobranie_ml.multi_photo")
@@ -659,8 +661,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     npz_path = args.logits_npz or (args.run_dir / "eval" / "logits_val.npz")
     z = np.load(npz_path, allow_pickle=True)
 
-    edible_slugs, toxic_slugs, _ = load_species_edibility_sets(args.karty_path)
+    edible_slugs, toxic_slugs, lethal_slugs = load_species_edibility_sets(args.karty_path)
     hs_slugs = set(ev.load_high_stakes(args.coverage_csv))
+    cfg_path = args.run_dir / "config.json"
+    if cfg_path.is_file():
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        merge_spec = cfg.get("data", {}).get("class_merge")
+        if merge_spec:
+            base_labels = td.load_labels(Path(cfg["data"]["labels"]))
+            merge_plan = cm.build_class_merge(base_labels, merge_spec)
+            if merge_plan is not None:
+                edible_slugs, toxic_slugs, lethal_slugs = merge_plan.remap_edibility_sets(
+                    edible_slugs, toxic_slugs, lethal_slugs
+                )
+                hs_slugs = set(merge_plan.remap_high_stakes(hs_slugs))
     pairs = load_dangerous_pairs(args.karty_path)
 
     report = evaluate_multi_photo_logits(

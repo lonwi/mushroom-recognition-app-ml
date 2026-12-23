@@ -1,0 +1,103 @@
+{
+  "schema": "train_baseline.v1",
+  "_comment": "66-class EfficientNetV2-S 256 px (amanita_verna + amanita_virosa -> amanita_verna_virosa) + Energy-Bounded OE on mixed fungal (69 non-Top-100 reserve species, val/test author-filtered) + non-fungi CC0 (oe_cc0_v2) + safety_loss. Effective batch 64 (32 x grad_accum 2) for 8 GB VRAM. Rationale: docs/decisions/2026-12-23-merge-white-amanita-mixed-oe.md.",
+  "data": {
+    "shards_dir": "data/shards",
+    "labels": "data/splits/labels.json",
+    "num_classes": 66,
+    "class_merge": {
+      "amanita_verna_virosa": [
+        "amanita_verna",
+        "amanita_virosa"
+      ]
+    },
+    "image_size": 256,
+    "num_workers": 14,
+    "shuffle_buffer": 1000
+  },
+  "model": {
+    "name": "tf_efficientnetv2_s.in21k_ft_in1k",
+    "pretrained": true,
+    "drop_rate": 0.2,
+    "drop_path_rate": 0.1,
+    "grad_checkpointing": false,
+    "normalization": "p1_baseline"
+  },
+  "optim": {
+    "lr": 0.0003,
+    "head_lr_mult": 5,
+    "weight_decay": 0.05,
+    "warmup_epochs": 1,
+    "min_lr_ratio": 0.01,
+    "grad_clip": 1
+  },
+  "train": {
+    "epochs": 30,
+    "batch_size": 32,
+    "grad_accum": 2,
+    "amp": "bf16",
+    "label_smoothing": 0.1,
+    "freeze_backbone_epochs": 1,
+    "seed": 20261205,
+    "ckpt_every_steps": 300,
+    "log_every_steps": 50
+  },
+  "imbalance": {
+    "strategy": "loss_weights",
+    "power": 0.5
+  },
+  "augment": {
+    "crop_scale": [
+      0.35,
+      1
+    ],
+    "crop_ratio": [
+      0.75,
+      1.3333333
+    ],
+    "hflip": 0.5,
+    "brightness": 0.2,
+    "contrast": 0.2,
+    "saturation": 0.15,
+    "blur_p": 0.1,
+    "rotate_deg": 20,
+    "rotate_p": 0.5,
+    "jpeg_p": 0.4,
+    "jpeg_quality": [
+      40,
+      95
+    ]
+  },
+  "ema": {
+    "enabled": true,
+    "decay": 0.9998
+  },
+  "eval": {
+    "final_eval": true,
+    "ece_bins": 15
+  },
+  "logging": {
+    "trackio": false
+  },
+  "oe": {
+    "enabled": true,
+    "manifest": "data/oe_mixed_v1/oe_manifest.csv",
+    "images_dir": "data/oe_mixed_v1",
+    "lambda": 0.1,
+    "margin_in": -7,
+    "margin_out": -3,
+    "temperature": 1,
+    "batch_size": 8,
+    "num_workers": 2,
+    "check_disjoint": true,
+    "allow_hf_reserve_licenses": true,
+    "fungal_fraction": 0.75,
+    "balance_fungal_species": true
+  },
+  "safety_loss": {
+    "enabled": true,
+    "lambda": 0.5,
+    "general_weight": 0.25,
+    "pairs_json": "configs/karty_sobowtory.json"
+  }
+}

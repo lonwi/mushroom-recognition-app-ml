@@ -401,6 +401,7 @@ class ShardStream(IterableDataset):
         shuffle: bool,
         shuffle_buffer: int = 1000,
         seed: int = 0,
+        label_map: Sequence[int] | None = None,
     ) -> None:
         super().__init__()
         self.shards = [Path(p) for p in shards]
@@ -408,6 +409,7 @@ class ShardStream(IterableDataset):
         self.shuffle = shuffle
         self.shuffle_buffer = max(1, int(shuffle_buffer)) if shuffle else 1
         self.seed = seed
+        self.label_map = tuple(int(i) for i in label_map) if label_map is not None else None
         self.epoch = 0
         self.round = 0
 
@@ -446,9 +448,11 @@ class ShardStream(IterableDataset):
 
     def __iter__(self) -> Iterator[tuple[torch.Tensor, int, str, str]]:
         shards, rng = self._my_shards()
+        lmap = self.label_map
         for s in self._samples(shards, rng):
             img = self.transform(decode(s["jpg"]), rng)
-            yield img, s["cls"], s["key"], str(s["meta"].get("observation_id", ""))
+            cls = lmap[s["cls"]] if lmap is not None else s["cls"]
+            yield img, cls, s["key"], str(s["meta"].get("observation_id", ""))
 
 
 def class_weights(counts: Sequence[int], power: float = 0.5) -> list[float]:

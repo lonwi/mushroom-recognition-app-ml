@@ -20,6 +20,7 @@ from typing import Any
 
 import numpy as np
 
+from grzybobranie_ml import class_merge as cm
 from grzybobranie_ml import evaluate as ev
 from grzybobranie_ml import train_data as td
 from grzybobranie_ml import train_metrics as tm
@@ -45,12 +46,13 @@ def evaluate_runner_on_val_shards(
     batch_size: int = 64,
     max_samples: int | None = None,
     desc: str = "TFLite",
+    label_map: Sequence[int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[str], list[str]]:
     """Run a TFLiteRunner over the val WebDataset shards and return (logits, labels, keys, obs)."""
     shards = td.load_shard_index(Path(shards_dir), Path(labels_path))
     val_shards = shards.shards["val"]
     tf = td.EvalTransform(size=input_size, mean=list(mean), std=list(std), exact_p1=exact_p1)
-    stream = td.ShardStream(val_shards, tf, shuffle=False)
+    stream = td.ShardStream(val_shards, tf, shuffle=False, label_map=label_map)
 
     all_logits: list[np.ndarray] = []
     all_labels: list[int] = []
@@ -250,10 +252,22 @@ def verify_quantization_drift(
     key_to_ref_idx = {k: i for i, k in enumerate(ref_keys_all)}
 
     hs_slugs = ev.load_high_stakes(Path(coverage_csv))
-    edible_slugs, toxic_slugs, _ = load_species_edibility_sets(karty_path)
+    edible_slugs, toxic_slugs, lethal_slugs = load_species_edibility_sets(karty_path)
 
     shards_dir = Path(cfg["data"]["shards_dir"])
     labels_path = Path(cfg["data"]["labels"])
+    merge_spec = cfg["data"].get("class_merge")
+    merge_plan = (
+        cm.build_class_merge(td.load_labels(labels_path), merge_spec)
+        if merge_spec
+        else None
+    )
+    if merge_plan is not None:
+        hs_slugs = merge_plan.remap_high_stakes(hs_slugs)
+        edible_slugs, toxic_slugs, lethal_slugs = merge_plan.remap_edibility_sets(
+            edible_slugs, toxic_slugs, lethal_slugs
+        )
+    label_map = merge_plan.index_map if merge_plan else None
     input_size = int(cfg["data"]["image_size"])
     norm = cfg.get("meta", {}).get("normalization") or {"mean": [0.5, 0.5, 0.5], "std": [0.5, 0.5, 0.5]}
 
@@ -275,6 +289,7 @@ def verify_quantization_drift(
             exact_p1=exact_p1,
             max_samples=max_samples,
             desc=f"TFLite {variant_name}",
+            label_map=label_map,
         )
         # Align reference logits by sample key so order or max_samples is always exact.
         ref_indices = [key_to_ref_idx[k] for k in tf_keys]
