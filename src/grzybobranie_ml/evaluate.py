@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 import torch
 
+from grzybobranie_ml import class_merge as cm
 from grzybobranie_ml import train as tr
 from grzybobranie_ml import train_data as td
 from grzybobranie_ml import train_metrics as tm
@@ -266,12 +267,15 @@ def evaluate_run(
         weights_only=False,
     )
     device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    merge_spec = cfg["data"].get("class_merge")
     shards = td.load_shard_index(
         Path(cfg["data"]["shards_dir"]),
         Path(cfg["data"]["labels"]),
-        expected_num_classes=int(cfg["data"]["num_classes"]),
+        expected_num_classes=None if merge_spec else int(cfg["data"]["num_classes"]),
     )
-    names = shards.labels
+    merge_plan = cm.build_class_merge(shards.labels, merge_spec)
+    names = list(merge_plan.merged_labels) if merge_plan else list(shards.labels)
+    label_map = merge_plan.index_map if merge_plan else None
     mcfg = dict(cfg["model"], pretrained=False)
     model, norm = tr.build_model(mcfg, len(names))
     state = (
@@ -303,7 +307,7 @@ def evaluate_run(
     for split in splits:
         t0 = time.time()
         loader = tr.make_loader(
-            td.ShardStream(shards.shards[split], tf, shuffle=False),
+            td.ShardStream(shards.shards[split], tf, shuffle=False, label_map=label_map),
             int(cfg["train"]["batch_size"]) * 2,
             workers,
             drop_last=False,
@@ -339,6 +343,9 @@ def evaluate_run(
     bins = int(cfg.get("eval", {}).get("ece_bins", 15))
     hs = load_high_stakes(coverage_csv)
     pairs, status = load_pairs(pairs_json)
+    if merge_plan is not None:
+        hs = merge_plan.remap_high_stakes(hs)
+        pairs, status = merge_plan.remap_eval_pairs(pairs, status)
     metrics: dict[str, Any] = {
         "run": run_dir.name,
         "checkpoint": checkpoint,

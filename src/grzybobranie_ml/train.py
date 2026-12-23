@@ -31,8 +31,9 @@ from typing import Any
 import numpy as np
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
+from grzybobranie_ml import class_merge as cm
 from grzybobranie_ml import train_data as td
 from grzybobranie_ml.train_metrics import classification_metrics
 
@@ -145,6 +146,11 @@ def validate_config(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ConfigError("augment.jpeg_quality must be [low, high] within 1..100")
     if cfg["train"]["freeze_backbone_epochs"] >= cfg["train"]["epochs"]:
         raise ConfigError("train.freeze_backbone_epochs must be < train.epochs")
+    if "class_merge" in cfg["data"]:
+        try:
+            cm.validate_class_merge_spec(cfg["data"]["class_merge"])
+        except cm.ClassMergeError as exc:
+            raise ConfigError(str(exc)) from exc
     _validate_oe(cfg)
     return cfg
 
@@ -164,6 +170,11 @@ _OE_KEYS = {
     "batch_size",
     "num_workers",
     "check_disjoint",
+    "allow_hf_reserve_licenses",
+    "fungal_fraction",
+    "balance_fungal_species",
+    "root_map",
+    "samples_per_epoch",
 }
 _SAFETY_KEYS = {"enabled", "lambda", "general_weight", "pairs_json"}
 
@@ -188,6 +199,10 @@ def _validate_oe(cfg: dict[str, Any]) -> None:
                 raise ConfigError("oe.temperature must be > 0")
             if int(oe_cfg.get("batch_size", 16)) < 1:
                 raise ConfigError("oe.batch_size must be >= 1")
+            if "fungal_fraction" in oe_cfg:
+                ff = float(oe_cfg["fungal_fraction"])
+                if not 0.0 <= ff <= 1.0:
+                    raise ConfigError("oe.fungal_fraction must be in [0, 1]")
     sl = cfg.get("safety_loss")
     if sl is not None:
         if not isinstance(sl, dict):
@@ -463,13 +478,26 @@ def train(
     device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
     dcfg, mcfg, ocfg, tcfg = cfg["data"], cfg["model"], cfg["optim"], cfg["train"]
 
+    merge_spec = dcfg.get("class_merge")
     shards = td.load_shard_index(
         Path(dcfg["shards_dir"]),
         Path(dcfg["labels"]),
-        expected_num_classes=int(dcfg["num_classes"]),
+        expected_num_classes=None if merge_spec else int(dcfg["num_classes"]),
         hf_revision=hf_revision,
     )
-    k = shards.num_classes
+    merge_plan = cm.build_class_merge(shards.labels, merge_spec)
+    active_labels = list(merge_plan.merged_labels) if merge_plan else list(shards.labels)
+    k = len(active_labels)
+    if k != int(dcfg["num_classes"]):
+        raise ConfigError(
+            f"data.num_classes={dcfg['num_classes']} does not match effective K={k}"
+        )
+    label_map = merge_plan.index_map if merge_plan else None
+    train_class_counts = (
+        merge_plan.remap_counts(shards.class_counts["train"])
+        if merge_plan
+        else shards.class_counts["train"]
+    )
     n_train = shards.samples["train"]
     if n_train == 0 or not shards.shards["val"]:
         raise td.ShardIndexError("need train and val shards")
@@ -518,7 +546,7 @@ def train(
     weights = None
     if cfg["imbalance"]["strategy"] == "loss_weights":
         weights = td.class_weights(
-            shards.class_counts["train"], float(cfg["imbalance"]["power"])
+            train_class_counts, float(cfg["imbalance"]["power"])
         )
     criterion: nn.Module = nn.CrossEntropyLoss(
         weight=torch.tensor(weights, device=device) if weights else None,
@@ -531,9 +559,13 @@ def train(
         toxic, edible, pairs = oe_mod.toxic_edible_from_pairs_json(
             Path(sl_cfg.get("pairs_json", "configs/karty_sobowtory.json"))
         )
+        if merge_plan is not None:
+            toxic, edible, pairs = merge_plan.remap_toxic_edible_pairs(
+                toxic, edible, pairs
+            )
         criterion = oe_mod.SafetyCrossEntropyLoss(
             oe_mod.danger_mask(
-                shards.labels,
+                active_labels,
                 toxic,
                 edible,
                 pairs,
@@ -572,17 +604,23 @@ def train(
         shuffle=True,
         shuffle_buffer=int(dcfg["shuffle_buffer"]),
         seed=int(tcfg["seed"]),
+        label_map=label_map,
     )
-    val_ds = td.ShardStream(shards.shards["val"], eval_tf, shuffle=False)
+    val_ds = td.ShardStream(
+        shards.shards["val"], eval_tf, shuffle=False, label_map=label_map
+    )
 
     oe_cfg = cfg.get("oe") or {}
     oe_ds = oe_loss = None
+    oe_sample_weights: list[float] | None = None
     oe_lambda = 0.0
     if oe_cfg.get("enabled") and float(oe_cfg["lambda"]) > 0:
         from grzybobranie_ml import oe as oe_mod
 
         oe_manifest = Path(oe_cfg["manifest"])
         oe_images = Path(oe_cfg.get("images_dir") or oe_manifest.parent)
+        oe_root_map = oe_cfg.get("root_map")
+        oe_allow_reserve = bool(oe_cfg.get("allow_hf_reserve_licenses", False))
         oe_rows = oe_mod.load_oe_manifest(oe_manifest)
         if oe_cfg.get("check_disjoint", True):
             rep_ = oe_mod.check_oe_manifest(
@@ -595,12 +633,26 @@ def train(
                     None,
                 ),
                 verify_files=False,
+                allow_hf_reserve_licenses=oe_allow_reserve,
+                root_map=oe_root_map,
             )
             if not rep_["ok"]:
                 raise ConfigError(f"OE manifest rejected: {rep_['problems']}")
         oe_ds = oe_mod.OEImageDataset(
-            oe_rows, oe_images, train_tf, seed=int(tcfg["seed"])
+            oe_rows,
+            oe_images,
+            train_tf,
+            seed=int(tcfg["seed"]),
+            root_map=oe_root_map,
         )
+        if "fungal_fraction" in oe_cfg or oe_cfg.get("balance_fungal_species", False):
+            oe_sample_weights = oe_mod.compute_oe_sample_weights(
+                oe_rows,
+                fungal_fraction=float(oe_cfg.get("fungal_fraction", 0.75)),
+                balance_fungal_species=bool(
+                    oe_cfg.get("balance_fungal_species", True)
+                ),
+            )
         oe_loss = oe_mod.EnergyBoundedOELoss(
             margin_in=float(oe_cfg["margin_in"]),
             margin_out=float(oe_cfg["margin_out"]),
@@ -613,20 +665,38 @@ def train(
         assert oe_ds is not None
         oe_ds.set_epoch(epoch)
         cycle = 0
+        oe_bs = int(oe_cfg.get("batch_size", 16))
+        n_w = int(oe_cfg.get("num_workers", 2))
         while True:
             gen = torch.Generator().manual_seed(
                 int(tcfg["seed"]) * 1000 + epoch * 37 + cycle
             )
-            n_w = int(oe_cfg.get("num_workers", 2))
-            dl = DataLoader(
-                oe_ds,
-                batch_size=int(oe_cfg.get("batch_size", 16)),
-                shuffle=True,
-                generator=gen,
-                num_workers=n_w,
-                drop_last=len(oe_ds) >= int(oe_cfg.get("batch_size", 16)),
-                pin_memory=torch.cuda.is_available(),
-            )
+            if oe_sample_weights is not None:
+                n_draw = int(oe_cfg.get("samples_per_epoch", len(oe_ds)))
+                sampler = WeightedRandomSampler(
+                    weights=oe_sample_weights,
+                    num_samples=max(oe_bs, n_draw),
+                    replacement=True,
+                    generator=gen,
+                )
+                dl = DataLoader(
+                    oe_ds,
+                    batch_size=oe_bs,
+                    sampler=sampler,
+                    num_workers=n_w,
+                    drop_last=len(oe_ds) >= oe_bs,
+                    pin_memory=torch.cuda.is_available(),
+                )
+            else:
+                dl = DataLoader(
+                    oe_ds,
+                    batch_size=oe_bs,
+                    shuffle=True,
+                    generator=gen,
+                    num_workers=n_w,
+                    drop_last=len(oe_ds) >= oe_bs,
+                    pin_memory=torch.cuda.is_available(),
+                )
             yield from dl
             cycle += 1
 
@@ -663,7 +733,7 @@ def train(
         )
 
     meta = {
-        "labels": shards.labels,
+        "labels": active_labels,
         "num_classes": k,
         "normalization": norm,
         "preprocessing": eval_tf.preprocessing(),

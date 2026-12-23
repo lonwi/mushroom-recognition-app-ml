@@ -247,6 +247,7 @@ def calibrate_run(
     import torch
     from torch.utils.data import DataLoader
 
+    from grzybobranie_ml import class_merge as cm
     from grzybobranie_ml import train as tr
     from grzybobranie_ml import train_data as td
 
@@ -259,13 +260,17 @@ def calibrate_run(
         weights_only=False,
     )
     device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    merge_spec = cfg["data"].get("class_merge")
     shards = td.load_shard_index(
         Path(cfg["data"]["shards_dir"]),
         Path(cfg["data"]["labels"]),
-        expected_num_classes=int(cfg["data"]["num_classes"]),
+        expected_num_classes=None if merge_spec else int(cfg["data"]["num_classes"]),
     )
+    merge_plan = cm.build_class_merge(shards.labels, merge_spec)
+    active_labels = list(merge_plan.merged_labels) if merge_plan else list(shards.labels)
+    label_map = merge_plan.index_map if merge_plan else None
     model, norm = tr.build_model(
-        dict(cfg["model"], pretrained=False), shards.num_classes
+        dict(cfg["model"], pretrained=False), len(active_labels)
     )
     state = ck["model"] if checkpoint == "best" else (ck.get("ema") or ck["model"])
     model.load_state_dict(state)
@@ -283,7 +288,7 @@ def calibrate_run(
     val = tr.predict(
         model,
         tr.make_loader(
-            td.ShardStream(shards.shards["val"], tf, shuffle=False),
+            td.ShardStream(shards.shards["val"], tf, shuffle=False, label_map=label_map),
             batch_size,
             workers,
             drop_last=False,
@@ -309,7 +314,7 @@ def calibrate_run(
         val["logits"],
         val["labels"],
         ood_logits,
-        labels=shards.labels,
+        labels=active_labels,
         ood_sha256=[r["sha256"] for r in rows],
         ood_name=name,
         tprs=tprs,

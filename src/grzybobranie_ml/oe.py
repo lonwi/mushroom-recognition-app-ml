@@ -42,6 +42,20 @@ from torch.utils.data import Dataset
 TOXIC = {"trujący", "śmiertelny"}
 EDIBLE = {"jadalny"}
 CC0_LICENSES = {"cc0", "cc0-1.0", "cc0_1.0", "cc-zero", "public-domain-zero"}
+HF_RESERVE_ALLOWED_LICENSES = CC0_LICENSES | {
+    "cc-by",
+    "cc-by-4.0",
+    "cc-by-3.0",
+    "cc-by-2.0",
+    "cc-by-sa",
+    "cc-by-sa-4.0",
+    "cc-by-sa-3.0",
+    "cc-by-nc",
+    "cc-by-nc-4.0",
+    "cc-by-nc-3.0",
+    "pd-self",
+    "pd",
+}
 ID_COLUMNS = ("photo_id", "observation_id")
 HASH_COLUMNS = ("sha256", "original_sha256")
 URL_COLUMNS = ("image_url", "source_url")
@@ -181,6 +195,95 @@ def is_cc0(license_name: str, license_url: str | None = None) -> bool:
     return "publicdomain/zero" in url and lic in ("", "cc0")
 
 
+def is_allowed_oe_license(
+    license_name: str,
+    license_url: str | None = None,
+    *,
+    allow_hf_reserve_licenses: bool = False,
+) -> bool:
+    """Validate an OE image license.
+
+    Strictly CC0-only by default. When allow_hf_reserve_licenses=True (for the
+    verified 69-species HF reserve manifest), allows CC0, CC BY, CC BY-SA, CC BY-NC,
+    and pd-self, while still rejecting any ND / ARR / unknown license.
+    """
+    if not allow_hf_reserve_licenses:
+        return is_cc0(license_name, license_url)
+    lic = (license_name or "").strip().lower().replace(" ", "-").replace("_", "-")
+    if not lic:
+        return is_cc0(license_name, license_url)
+    if "nd" in lic.split("-") or "arr" in lic or "all-rights-reserved" in lic:
+        return False
+    if lic in HF_RESERVE_ALLOWED_LICENSES:
+        return True
+    return is_cc0(license_name, license_url)
+
+
+def resolve_oe_image_path(
+    row: Mapping[str, str],
+    default_images_dir: str | Path,
+    root_map: Mapping[str, str | Path] | None = None,
+) -> Path:
+    """Resolve an OE row's image path across single-root or multi-root manifests."""
+    local_path = str(row["local_path"])
+    oe_src = str(row.get("oe_source") or "").strip()
+    if root_map and oe_src and oe_src in root_map:
+        return Path(root_map[oe_src]).expanduser() / local_path
+    img_root = str(row.get("image_root") or "").strip()
+    if img_root:
+        return Path(img_root).expanduser() / local_path
+    return Path(default_images_dir) / local_path
+
+
+def _is_fungi_row(row: Mapping[str, Any]) -> bool:
+    return str(row.get("is_fungi") or "").strip().lower() in ("true", "1", "yes")
+
+
+def compute_oe_sample_weights(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    fungal_fraction: float = 0.75,
+    balance_fungal_species: bool = True,
+) -> list[float]:
+    """Per-sample weights for WeightedRandomSampler over a mixed fungal + non-fungal OE pool.
+
+    If all rows are non-fungal (or all fungal), returns uniform weights (or species-balanced
+    weights for all-fungal). For a mixed pool, total fungal probability mass equals
+    fungal_fraction and non-fungal mass equals (1 - fungal_fraction).
+    """
+    if not 0.0 <= fungal_fraction <= 1.0:
+        raise ValueError("fungal_fraction must be in [0, 1]")
+    if not rows:
+        return []
+    fungi_flags = [_is_fungi_row(r) for r in rows]
+    n_fungi = sum(fungi_flags)
+    n_non = len(rows) - n_fungi
+    if n_fungi == 0:
+        return [1.0 / len(rows)] * len(rows)
+    if n_non == 0:
+        fungal_fraction = 1.0
+
+    sp_counts: dict[str, int] = {}
+    if balance_fungal_species:
+        for r, is_f in zip(rows, fungi_flags, strict=True):
+            if is_f:
+                sp = str(r.get("species_slug") or r.get("category") or "").strip()
+                sp_counts[sp] = sp_counts.get(sp, 0) + 1
+    n_species = max(1, len(sp_counts))
+
+    weights: list[float] = []
+    for r, is_f in zip(rows, fungi_flags, strict=True):
+        if is_f:
+            if balance_fungal_species:
+                sp = str(r.get("species_slug") or r.get("category") or "").strip()
+                weights.append(fungal_fraction / (n_species * sp_counts[sp]))
+            else:
+                weights.append(fungal_fraction / n_fungi)
+        else:
+            weights.append((1.0 - fungal_fraction) / n_non)
+    return weights
+
+
 def canonical_url(url: str) -> str:
     """Scheme/host lower-case, no query or fragment, no trailing slash."""
     u = (url or "").strip()
@@ -210,7 +313,14 @@ def _sha256_file(path: Path) -> str:
 
 def _keys(rows: Iterable[Mapping[str, Any]]) -> dict[str, set[str]]:
     out: dict[str, set[str]] = {
-        c: set() for c in (*ID_COLUMNS, *HASH_COLUMNS, *URL_COLUMNS)
+        c: set()
+        for c in (
+            *ID_COLUMNS,
+            *HASH_COLUMNS,
+            *URL_COLUMNS,
+            "heldout_author_key",
+            "heldout_author",
+        )
     }
     for r in rows:
         for c in (*ID_COLUMNS, *HASH_COLUMNS):
@@ -221,6 +331,14 @@ def _keys(rows: Iterable[Mapping[str, Any]]) -> dict[str, set[str]]:
             v = canonical_url(str(r.get(c) or ""))
             if v:
                 out[c].add(v)
+        sp = str(r.get("split") or "").strip().lower()
+        if sp in ("val", "test", "ood"):
+            ak = str(r.get("author_key") or "").strip()
+            if ak:
+                out["heldout_author_key"].add(ak)
+            au = str(r.get("author") or "").strip().lower()
+            if au:
+                out["heldout_author"].add(au)
     return out
 
 
@@ -230,12 +348,14 @@ def check_oe_manifest(
     reference_rows: Iterable[Mapping[str, Any]],
     *,
     verify_files: bool = True,
+    allow_hf_reserve_licenses: bool = False,
+    root_map: Mapping[str, str | Path] | None = None,
 ) -> dict[str, Any]:
-    """Validate an OE manifest. Returns a report; `report["ok"]` is False on any problem.
+    """Validate an OE manifest. Returns a report; report['ok'] is False on any problem.
 
     reference_rows: every row the OE set must not overlap (split manifest incl. ood,
-    plus the pinned HF manifest). Checked columns: photo_id, observation_id, sha256,
-    original_sha256 and canonical image/source URLs.
+    plus optionally the pinned HF manifest). Checked columns: photo_id, observation_id,
+    sha256, original_sha256, canonical image/source URLs, and val/test/ood author keys.
     """
     manifest = Path(manifest).resolve()
     images_dir = Path(images_dir).resolve()
@@ -246,14 +366,20 @@ def check_oe_manifest(
     ref = _keys(reference_rows)
     seen_sha: set[str] = set()
     overlaps: dict[str, int] = {}
-    missing = bad_sha = not_cc0 = dup = 0
+    missing = bad_sha = bad_lic = dup = 0
     for r in rows:
-        if not is_cc0(r.get("license", ""), r.get("license_url")):
-            not_cc0 += 1
-            if not_cc0 <= 5:
+        if not is_allowed_oe_license(
+            r.get("license", ""),
+            r.get("license_url"),
+            allow_hf_reserve_licenses=allow_hf_reserve_licenses,
+        ):
+            bad_lic += 1
+            if bad_lic <= 5:
                 problems.append(
                     {
-                        "problem": "not_cc0",
+                        "problem": "not_cc0"
+                        if not allow_hf_reserve_licenses
+                        else "forbidden_license",
                         "photo_id": r.get("photo_id"),
                         "license": r.get("license"),
                     }
@@ -266,20 +392,33 @@ def check_oe_manifest(
             v = canonical_url(str(r.get(c) or ""))
             if v and v in ref[c]:
                 overlaps[c] = overlaps.get(c, 0) + 1
+        ak = str(r.get("author_key") or "").strip()
+        if ak and ak in ref["heldout_author_key"]:
+            overlaps["heldout_author_key"] = overlaps.get("heldout_author_key", 0) + 1
+        au = str(r.get("author") or "").strip().lower()
+        if au and au in ref["heldout_author"]:
+            overlaps["heldout_author"] = overlaps.get("heldout_author", 0) + 1
         sha = str(r.get("sha256") or "")
         if sha in seen_sha:
             dup += 1
         seen_sha.add(sha)
         if verify_files:
-            p = images_dir / r["local_path"]
+            p = resolve_oe_image_path(r, images_dir, root_map=root_map)
             if not p.is_file():
                 missing += 1
             elif sha and _sha256_file(p) != sha:
                 bad_sha += 1
     for c, n in sorted(overlaps.items()):
         problems.append({"problem": "overlap_with_dataset", "column": c, "rows": n})
-    if not_cc0:
-        problems.append({"problem": "not_cc0_total", "rows": not_cc0})
+    if bad_lic:
+        problems.append(
+            {
+                "problem": "not_cc0_total"
+                if not allow_hf_reserve_licenses
+                else "forbidden_license_total",
+                "rows": bad_lic,
+            }
+        )
     if missing:
         problems.append({"problem": "image_missing", "rows": missing})
     if bad_sha:
@@ -296,6 +435,7 @@ def check_oe_manifest(
         "rows": len(rows),
         "categories": dict(sorted(cats.items())),
         "files_verified": verify_files,
+        "allow_hf_reserve_licenses": allow_hf_reserve_licenses,
         "problems": problems,
     }
 
@@ -309,8 +449,12 @@ class OEImageDataset(Dataset):
         images_dir: str | Path,
         transform: Any,
         seed: int = 0,
+        *,
+        root_map: Mapping[str, str | Path] | None = None,
     ) -> None:
-        self.paths = [Path(images_dir) / r["local_path"] for r in rows]
+        self.paths = [
+            resolve_oe_image_path(r, images_dir, root_map=root_map) for r in rows
+        ]
         missing = [p for p in self.paths if not p.is_file()]
         if missing:
             raise FileNotFoundError(
@@ -340,7 +484,7 @@ def _reference_rows(
 ) -> list[dict[str, Any]]:
     import pyarrow.parquet as pq
 
-    cols = [*ID_COLUMNS, *HASH_COLUMNS, *URL_COLUMNS]
+    cols = [*ID_COLUMNS, *HASH_COLUMNS, *URL_COLUMNS, "split", "author_key", "author"]
     rows: list[dict[str, Any]] = []
     for p in (split_manifest, hf_manifest):
         if p is None:
@@ -367,6 +511,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--hf-manifest", type=Path, default=None, help="pinned manifest_768.parquet"
     )
     c.add_argument("--no-verify-files", action="store_true")
+    c.add_argument(
+        "--allow-hf-reserve-licenses",
+        action="store_true",
+        help="allow CC0/CC BY/CC BY-SA/CC BY-NC/pd-self (0 ND/ARR) for HF reserve OE",
+    )
     c.add_argument("--out", type=Path, default=None, help="write the JSON report here")
     args = ap.parse_args(argv)
     rep = check_oe_manifest(
@@ -374,6 +523,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.images_dir or args.manifest.parent,
         _reference_rows(args.split_manifest, args.hf_manifest),
         verify_files=not args.no_verify_files,
+        allow_hf_reserve_licenses=args.allow_hf_reserve_licenses,
     )
     text = json.dumps(rep, indent=2, ensure_ascii=False)
     if args.out:
